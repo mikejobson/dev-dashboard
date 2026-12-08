@@ -139,11 +139,13 @@ if (cli.Command == "run")
     builder.Services.AddHostedService<AgentWorker>();
     var runHost = builder.Build();
     var restart = runHost.Services.GetRequiredService<RestartSignal>();
+    // Taken now: RunAsync disposes the host as it returns, and its services cannot be asked for afterwards.
+    var background = runHost.Services.GetServices<IHostedService>().ToList();
     await runHost.RunAsync();
 
     // Non-zero after an update or a roll back, so every service manager treats it as "start me again"; and
     // non-zero when a background loop failed and the host stopped itself, so it is started again too.
-    var exitCode = AgentExit.Code(restart.Requested, runHost.Services.GetServices<IHostedService>());
+    var exitCode = AgentExit.Code(restart.Requested, background);
     if (exitCode == AgentExit.Failed)
     {
         Console.Error.WriteLine("devdash-agent stopped because one of its background tasks failed; see the log above.");

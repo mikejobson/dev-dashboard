@@ -63,9 +63,10 @@ work="$(cd "$work" && pwd)"
 server_pid=""
 agent_pid=""
 hub_pid=""
+stub_pid=""
 cleanup() {
   local pid
-  for pid in "$server_pid" "$hub_pid" "$agent_pid"; do
+  for pid in "$server_pid" "$hub_pid" "$stub_pid" "$agent_pid"; do
     if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
   done
   if [ -z "${DEVDASH_OTA_WORK:-}" ]; then rm -rf "$work" 2>/dev/null || true; fi
@@ -254,12 +255,62 @@ say "update again: already up to date"
 run_agent "$agent" update --no-restart | tee "$work/again.txt"
 expect_in "Already on $new" "$work/again.txt"
 
-# ---- 3. the new version cannot reach its hub: it rolls itself back -------------------------------------
-say "Starting $new as the agent with an unreachable hub: it must roll back to $old and exit 75"
+# ---- 3. the new version cannot report to its hub: it rolls itself back ---------------------------------
+# Time when the hub cannot be reached at all does not count against a new version (the hub may be restarting,
+# or the laptop off the network), so first: with nothing listening, the deadline passes and nothing is rolled back.
+say "Starting $new as the agent with nothing listening: it must wait, not roll back"
+agent_log="$work/wait.log"
+DEVDASH_Agent__Updates__VerifyMinutes=0.05 start_agent "$agent" run \
+  --hub-url http://127.0.0.1:9 --api-key ddk_ota_test --root "$(native "$work/roots")" --no-fetch --no-watch
+for _ in $(seq 1 60); do
+  grep -q "The hub cannot be reached" "$work/wait.log" 2>/dev/null && break
+  kill -0 "$agent_pid" 2>/dev/null || break
+  sleep 1
+done
+kill -0 "$agent_pid" 2>/dev/null || { cat "$work/wait.log"; fail "the agent exited although its hub was only unreachable"; }
+kill "$agent_pid" 2>/dev/null || true
+wait "$agent_pid" 2>/dev/null || true
+agent_pid=""
+expect_in "The hub cannot be reached" "$work/wait.log"
+expect_version "$new" "after waiting for an unreachable hub"
+
+# Then a hub that is up (its health check answers) but never accepts this agent: that is a new version failing.
+"$python" -u -c '
+import http.server, socketserver
+class Handler(http.server.BaseHTTPRequestHandler):
+    def answer(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            self.rfile.read(length)
+        ok = self.path == "/healthz"
+        body = b"ok" if ok else b"refused by the test hub"
+        self.send_response(200 if ok else 401)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    do_GET = do_POST = do_PUT = answer
+    def log_message(self, *args):
+        pass
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+with Server(("127.0.0.1", 0), Handler) as httpd:
+    print(httpd.server_address[1], flush=True)
+    httpd.serve_forever()
+' >"$work/stub-port.txt" 2>"$work/stub.log" &
+stub_pid=$!
+for _ in $(seq 1 100); do
+  [ -s "$work/stub-port.txt" ] && break
+  sleep 0.1
+done
+stub_port="$(tr -d '\r\n' <"$work/stub-port.txt")"
+[ -n "$stub_port" ] || fail "the refusing test hub did not start: $(cat "$work/stub.log")"
+
+say "Starting $new as the agent with a hub that refuses it: it must roll back to $old and exit 75"
 code=0
 agent_log="$work/run.log"
 DEVDASH_Agent__Updates__VerifyMinutes=0.15 start_agent "$agent" run \
-  --hub-url http://127.0.0.1:9 --api-key ddk_ota_test --root "$(native "$work/roots")" --no-fetch --no-watch
+  --hub-url "http://127.0.0.1:$stub_port" --api-key ddk_ota_test --root "$(native "$work/roots")" --no-fetch --no-watch
 for _ in $(seq 1 180); do
   kill -0 "$agent_pid" 2>/dev/null || break
   sleep 1
@@ -275,6 +326,9 @@ tail -n 12 "$work/run.log"
 [ "$code" = 75 ] || fail "expected exit code 75 (restart me) after rolling back, got $code"
 echo "ok: exited 75"
 expect_in "Rolled back from $new to $old" "$work/run.log"
+kill "$stub_pid" 2>/dev/null || true
+wait "$stub_pid" 2>/dev/null || true
+stub_pid=""
 expect_version "$old" "after the roll back"
 expect_in '"outcome": "rolledBack"' "$state"
 expect_in "\"failedVersion\": \"$new\"" "$state"

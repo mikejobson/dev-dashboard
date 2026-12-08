@@ -380,6 +380,97 @@ public sealed class SafetyScanTests : IDisposable
         Assert.Equal([SafetyReasonKind.DetachedHead, SafetyReasonKind.Stashes], kinds);
     }
 
+    [Fact]
+    public async Task Config_that_hides_untracked_files_does_not_hide_them_from_the_scan()
+    {
+        // status.showUntrackedFiles=no makes a plain git status hide untracked and ignored files alike.
+        Git(Widget, "config", "status.showUntrackedFiles", "no");
+        Git(Widget, "config", "diff.ignoreSubmodules", "all");
+        File.WriteAllText(Path.Combine(Widget, "notes.md"), "only here");
+        File.WriteAllText(Path.Combine(Widget, ".env"), "SECRET=1");
+
+        var entry = await ScanWidgetAsync();
+
+        Assert.Equal(1, entry.Git!.Untracked);
+        Assert.Contains(".env", entry.Git.Safety!.IgnoredFiles);
+        Assert.Equal(SafetyVerdict.AtRisk, Assess(entry).Verdict);
+    }
+
+    [Theory]
+    [InlineData("--skip-worktree")]
+    [InlineData("--assume-unchanged")]
+    public async Task A_tracked_file_git_is_told_not_to_check_makes_the_repo_unclear(string flag)
+    {
+        Git(Widget, "update-index", flag, "README.md");
+        File.WriteAllText(Path.Combine(Widget, "README.md"), "# Widget\nlocal edits git does not show\n");
+
+        var entry = await ScanWidgetAsync();
+
+        Assert.Equal(0, entry.Git!.Unstaged); // git status really does not see it
+        Assert.True(entry.Git.Safety!.UnwatchedFilesChecked);
+        Assert.Equal(["README.md"], entry.Git.Safety.UnwatchedFiles);
+        var safety = Assess(entry);
+        Assert.Equal(SafetyVerdict.Unclear, safety.Verdict);
+        Assert.Equal(SafetyReasonKind.UnwatchedFiles, Assert.Single(safety.Reasons).Kind);
+    }
+
+    [Fact]
+    public async Task A_skip_worktree_file_that_is_not_there_holds_nothing()
+    {
+        // What a sparse checkout does to the files it leaves out.
+        Git(Widget, "update-index", "--skip-worktree", "package.json");
+        File.Delete(Path.Combine(Widget, "package.json"));
+
+        var entry = await ScanWidgetAsync();
+
+        Assert.Equal(0, entry.Git!.Safety!.UnwatchedFileCount);
+        Assert.Equal(SafetyVerdict.Safe, Assess(entry).Verdict);
+    }
+
+    [Fact]
+    public async Task A_nested_repository_added_without_gitmodules_is_unclear()
+    {
+        var nested = Path.Combine(Widget, "vendor-lib");
+        Directory.CreateDirectory(nested);
+        Git(nested, "init", "-q", "-b", "main");
+        Commit(nested, "lib.txt", "work that exists only in the nested repo");
+        Git(Widget, "add", "vendor-lib");
+        Commit(Widget, "x.txt", "records the gitlink");
+        Git(Widget, "push", "-q", "origin", "main");
+
+        var entry = await ScanWidgetAsync();
+
+        Assert.Equal(["vendor-lib"], entry.Git!.Safety!.UnregisteredGitlinks);
+        Assert.Empty(entry.Git.Safety.Submodules);
+        var safety = Assess(entry);
+        Assert.Equal(SafetyVerdict.Unclear, safety.Verdict);
+        Assert.Contains(safety.Reasons, r => r.Kind == SafetyReasonKind.UnregisteredGitlink && r.Subject == "vendor-lib");
+    }
+
+    [Fact]
+    public void The_index_listing_is_read_for_flags_and_gitlinks()
+    {
+        var flags = SafetyCollector.ParseIndex(
+            "H 100644 aaaa 0\tsrc/a.cs\0S 100644 bbbb 0\tconfig/local.json\0h 100644 cccc 0\tdb/dev.sqlite\0H 160000 dddd 0\tvendor/lib\0garbage\0");
+
+        Assert.Equal(["config/local.json", "db/dev.sqlite"], flags.Unwatched);
+        Assert.Equal(["vendor/lib"], flags.Gitlinks);
+    }
+
+    [Fact]
+    public void A_snapshot_from_an_older_agent_is_assessed_as_before()
+    {
+        var facts = new SafetyFacts { BranchesChecked = true, HeadOnRemote = true };
+        var entry = new DevEntry
+        {
+            Root = "/dev", Name = "w", Path = "/dev/w", Kind = EntryKind.GitRepo,
+            Git = new GitState { Branch = "main", HeadSha = new string('1', 40), Remotes = [new RemoteInfo { Name = "origin", Url = "u" }], Safety = facts },
+        };
+
+        Assert.Equal(SafetyVerdict.Safe, Assess(entry).Verdict);
+        Assert.Equal(SafetyVerdict.Unclear, Assess(entry with { Git = entry.Git with { Safety = facts with { UnwatchedFilesChecked = false } } }).Verdict);
+    }
+
     private void Commit(string repo, string file, string message, string? date = null)
     {
         File.WriteAllText(Path.Combine(repo, file), message);

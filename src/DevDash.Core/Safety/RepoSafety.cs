@@ -74,6 +74,15 @@ public enum SafetyReasonKind
     TagsUnknown,
     SubmoduleUnknown,
     IgnoredFiles,
+
+    /// <summary>Tracked files marked skip-worktree or assume-unchanged: an edit to one does not show as a change.</summary>
+    UnwatchedFiles,
+
+    /// <summary>A nested repository the index records (a gitlink) that is not a registered submodule, so nothing looked inside it.</summary>
+    UnregisteredGitlink,
+
+    /// <summary>The entry's git state is the last one the agent could read: the newest scan of it failed.</summary>
+    StaleScan,
 }
 
 /// <summary>One thing that stands between a working tree and "safe to remove".</summary>
@@ -283,6 +292,26 @@ public static class RepoSafety
                 reasons.Add(Reason(SafetyReasonKind.SubmoduleDirty, SafetyEffect.Risk,
                     $"Submodule {sub.Path} has {string.Join(" and ", what)}", RiskLevel.Medium, subject: sub.Path));
             }
+        }
+
+        // Reported only by agents from 0.8.4; an older agent's snapshot is assessed exactly as before.
+        if (facts.UnwatchedFilesChecked == false)
+        {
+            reasons.Add(Reason(SafetyReasonKind.UnwatchedFiles, SafetyEffect.Unknown,
+                "Could not list the tracked files git is told not to check (skip-worktree, assume-unchanged)"));
+        }
+        else if (facts.UnwatchedFileCount is > 0 and var unwatched)
+        {
+            var names = facts.UnwatchedFiles ?? [];
+            reasons.Add(Reason(SafetyReasonKind.UnwatchedFiles, SafetyEffect.Unknown,
+                Plural(unwatched, "tracked file") + $" marked skip-worktree or assume-unchanged, so local edits to {(unwatched == 1 ? "it" : "them")} would not show: {NameList(names, unwatched, 3)}",
+                count: unwatched, names: names));
+        }
+
+        foreach (var link in facts.UnregisteredGitlinks ?? [])
+        {
+            reasons.Add(Reason(SafetyReasonKind.UnregisteredGitlink, SafetyEffect.Unknown,
+                $"{link} is a nested repository that is not a registered submodule; its own commits and files were not checked", subject: link));
         }
 
         if (facts.IgnoredFileCount > 0)

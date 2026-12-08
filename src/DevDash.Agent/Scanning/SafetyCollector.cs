@@ -12,6 +12,9 @@ namespace DevDash.Agent.Scanning;
 public sealed record SafetyRequest
 {
     public required string CommonDir { get; init; }
+
+    /// <summary>This working tree's own git directory, where its index is. The common dir for a main working tree.</summary>
+    public string? GitDir { get; init; }
     public required StatusResult Status { get; init; }
     public required IReadOnlyList<BranchInfo> Branches { get; init; }
     public required IReadOnlyList<RemoteInfo> Remotes { get; init; }
@@ -52,6 +55,9 @@ public sealed class SafetyCollector(GitRunner git, IOptionsMonitor<AgentOptions>
 
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.Ordinal);
 
+    /// <summary>What the index says, per index file, with its last write and length: listed again only when it changes.</summary>
+    private readonly ConcurrentDictionary<string, (DateTime Written, long Length, IndexFlags Flags)> _index = new(StringComparer.Ordinal);
+
     private sealed record RemoteTags(DateTimeOffset AttemptedAt, DateTimeOffset? CheckedAt, IReadOnlyDictionary<string, string> Tags);
 
     /// <summary>Returns the facts, and the branches with <see cref="BranchInfo.OnRemote"/> and the unpushed counts filled in.</summary>
@@ -67,6 +73,10 @@ public sealed class SafetyCollector(GitRunner git, IOptionsMonitor<AgentOptions>
             .Order(StringComparer.Ordinal)
             .ToList();
         var secrets = SecretNames(path, request.Status);
+        var index = await IndexAsync(path, request.GitDir ?? request.CommonDir, Run).ConfigureAwait(false);
+        var unwatched = index?.Unwatched.Where(p => File.Exists(Path.Combine(path, p))).ToList();
+        var registered = await RegisteredSubmodulePathsAsync(path).ConfigureAwait(false);
+        var gitlinks = index?.Gitlinks.Where(p => !registered.Contains(p) && HoldsCheckout(Path.Combine(path, p))).ToList();
 
         var facts = new SafetyFacts
         {
@@ -81,8 +91,122 @@ public sealed class SafetyCollector(GitRunner git, IOptionsMonitor<AgentOptions>
             SecretFiles = secrets.Take(SafetyFacts.MaxNames).ToList(),
             SecretFileCount = secrets.Count,
             Submodules = await SubmodulesAsync(path, Run, timeout, ct).ConfigureAwait(false),
+            UnwatchedFilesChecked = index is not null,
+            UnwatchedFiles = unwatched?.Take(SafetyFacts.MaxNames).ToList(),
+            UnwatchedFileCount = unwatched?.Count,
+            // A listing that failed leaves both unknown: UnwatchedFilesChecked false says so, and the repository is not called safe.
+            UnregisteredGitlinks = index is null ? null : gitlinks!.Take(SafetyFacts.MaxNames).ToList(),
         };
         return (facts, branches);
+    }
+
+    /// <summary>The tracked files git is told not to look at, and the nested repositories the index records.</summary>
+    internal sealed record IndexFlags(IReadOnlyList<string> Unwatched, IReadOnlyList<string> Gitlinks);
+
+    /// <summary>
+    /// One <c>git ls-files -v -s -z</c>, kept per index file until the index changes. Null when git failed.
+    /// <para>An edit to a file marked <c>--skip-worktree</c> or <c>--assume-unchanged</c> never shows in
+    /// <c>git status</c>, so the clean working tree it reports would not be the whole truth.</para>
+    /// </summary>
+    private async Task<IndexFlags?> IndexAsync(string path, string gitDir, Func<string[], Task<GitResult>> run)
+    {
+        var indexFile = new FileInfo(Path.Combine(gitDir, "index"));
+        if (!indexFile.Exists)
+        {
+            return new IndexFlags([], []); // nothing staged or committed yet
+        }
+
+        var (written, length) = (indexFile.LastWriteTimeUtc, indexFile.Length);
+        if (_index.TryGetValue(indexFile.FullName, out var known) && known.Written == written && known.Length == length)
+        {
+            return known.Flags;
+        }
+
+        var listed = await run(["ls-files", "-v", "-s", "-z"]).ConfigureAwait(false);
+        if (!listed.Ok)
+        {
+            return null;
+        }
+
+        var flags = ParseIndex(listed.StdOut);
+        _index[indexFile.FullName] = (written, length, flags);
+        return flags;
+    }
+
+    /// <summary>
+    /// Reads <c>git ls-files -v -s -z</c>: <c>&lt;tag&gt; &lt;mode&gt; &lt;object&gt; &lt;stage&gt;\t&lt;path&gt;</c> per entry.
+    /// The tag is <c>S</c> for skip-worktree and lower case for assume-unchanged; mode 160000 is a gitlink.
+    /// </summary>
+    internal static IndexFlags ParseIndex(string output)
+    {
+        var unwatched = new SortedSet<string>(StringComparer.Ordinal);
+        var gitlinks = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var record in output.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var tab = record.IndexOf('\t');
+            if (tab < 3 || record[1] != ' ')
+            {
+                continue;
+            }
+
+            var tag = record[0];
+            var file = record[(tab + 1)..];
+            var fields = record[2..tab].Split(' ');
+            if (tag == 'S' || char.IsLower(tag))
+            {
+                unwatched.Add(file);
+            }
+
+            if (fields.Length > 0 && fields[0] == "160000")
+            {
+                gitlinks.Add(file);
+            }
+        }
+
+        return new IndexFlags(unwatched.ToList(), gitlinks.ToList());
+    }
+
+    /// <summary>The <c>path</c> values in <c>.gitmodules</c>, read as text: a gitlink listed there is a submodule the submodule checks look inside.</summary>
+    private static async Task<IReadOnlySet<string>> RegisteredSubmodulePathsAsync(string repo)
+    {
+        var file = Path.Combine(repo, ".gitmodules");
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        if (!File.Exists(file))
+        {
+            return paths;
+        }
+
+        try
+        {
+            foreach (var raw in await File.ReadAllLinesAsync(file).ConfigureAwait(false))
+            {
+                var line = raw.Trim();
+                var eq = line.IndexOf('=');
+                if (eq > 0 && line[..eq].Trim().Equals("path", StringComparison.OrdinalIgnoreCase))
+                {
+                    paths.Add(line[(eq + 1)..].Trim().Trim('"').TrimEnd('/'));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Unreadable: no gitlink counts as registered, so each is reported.
+        }
+
+        return paths;
+    }
+
+    /// <summary>True when a gitlink's folder has anything in it: an empty or missing one holds nothing to lose.</summary>
+    private static bool HoldsCheckout(string folder)
+    {
+        try
+        {
+            return Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     /// <summary>
@@ -474,7 +598,7 @@ public sealed class SafetyCollector(GitRunner git, IOptionsMonitor<AgentOptions>
                 continue;
             }
 
-            var changes = await In("status", "--porcelain=v2").ConfigureAwait(false);
+            var changes = await In("status", "--porcelain=v2", "--untracked-files=normal", "--ignore-submodules=none").ConfigureAwait(false);
             var unpushed = await In("log", "--format=%H", "-n", "1", "--branches", "HEAD", "--not", "--remotes").ConfigureAwait(false);
             var stashes = await In("stash", "list", "--format=%H").ConfigureAwait(false);
             result.Add(new SubmoduleInfo

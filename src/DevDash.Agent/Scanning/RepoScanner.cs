@@ -12,6 +12,9 @@ public sealed class RepoScanner
     private const char Sep = '\u001f';
     private const int MaxStatPaths = 2000;
 
+    /// <summary>The scan's one <c>git status</c>, with nothing left to the user's or the repository's config.</summary>
+    internal static readonly string[] StatusArgs = ["status", "--porcelain=v2", "--branch", "--ignored=traditional", "--untracked-files=normal", "--ignore-submodules=none"];
+
     private readonly GitRunner _git;
     private readonly FetchService _fetch;
     private readonly IOptionsMonitor<AgentOptions> _options;
@@ -56,8 +59,10 @@ public sealed class RepoScanner
             fetched = await _fetch.FetchIfDueAsync(path, commonDir, remotes.Count > 0, ct, forcedFetch).ConfigureAwait(false);
         }
 
-        // --ignored adds the ignored files to the same call; the safety facts are read from them.
-        var statusResult = await Run("status", "--porcelain=v2", "--branch", "--ignored").ConfigureAwait(false);
+        // --ignored adds the ignored files to the same call; the safety facts are read from them. Every flag
+        // that config can change is given: status.showUntrackedFiles=no (user or repository config) would
+        // otherwise hide untracked and ignored files alike, and diff.ignoreSubmodules a submodule's changes.
+        var statusResult = await Run(StatusArgs).ConfigureAwait(false);
         if (!statusResult.Ok)
         {
             throw new GitScanException(statusResult.StdErr.Trim());
@@ -127,6 +132,7 @@ public sealed class RepoScanner
             new SafetyRequest
             {
                 CommonDir = commonDir,
+                GitDir = gitDir,
                 Status = status,
                 Branches = branches,
                 Remotes = remotes,

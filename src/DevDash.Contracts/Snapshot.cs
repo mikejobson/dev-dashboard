@@ -690,6 +690,26 @@ public sealed record SafetyFacts
 
     /// <summary>Every submodule of the working tree, nested ones included.</summary>
     public IReadOnlyList<SubmoduleInfo> Submodules { get; init; } = [];
+
+    /// <summary>
+    /// Whether the agent listed the tracked files git is told not to look at (<c>git update-index
+    /// --skip-worktree</c> or <c>--assume-unchanged</c>): an edit to one does not show in <c>git status</c>.
+    /// False when the listing failed. Null from agents before 0.8.4, which did not look.
+    /// </summary>
+    public bool? UnwatchedFilesChecked { get; init; }
+
+    /// <summary>
+    /// Those files, relative to the working tree, that are present in it (a sparse checkout marks the
+    /// files it leaves out the same way; those are not there and hold nothing). Null from older agents.
+    /// </summary>
+    public IReadOnlyList<string>? UnwatchedFiles { get; init; }
+    public int? UnwatchedFileCount { get; init; }
+
+    /// <summary>
+    /// Paths the index records as a nested repository (a gitlink, mode 160000) that no <c>.gitmodules</c>
+    /// entry explains, so the submodule checks never look inside them. Null from agents before 0.8.4.
+    /// </summary>
+    public IReadOnlyList<string>? UnregisteredGitlinks { get; init; }
 }
 
 /// <summary>One submodule, as seen from the working tree that contains it.</summary>

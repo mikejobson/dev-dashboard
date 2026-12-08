@@ -77,7 +77,14 @@
                     <td class="right cell-buttons">
                         @if (token.RevokedAt is null)
                         {
-                            <button type="button" class="danger" @onclick="() => RevokeAsync(token.Id)">Revoke</button>
+                            <ConfirmButton Label="Revoke" Ask="@($"Revoke the token “{token.Name}”?")" Confirm="Revoke token"
+                                           Tooltip="Stop this token working. You confirm first." OnConfirm="() => RevokeAsync(token.Id)">
+                                <p>
+                                    Every Claude client that uses it (@token.Prefix…) is refused from its next request, so its DevDash tools stop working.
+                                    It was last used @Fmt.Ago(token.LastUsedAt, Now).
+                                </p>
+                                <p>A revoked token cannot be turned back on. To keep using that client, create a new token and put it in its configuration.</p>
+                            </ConfirmButton>
                         }
                         else
                         {

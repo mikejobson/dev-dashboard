@@ -54,7 +54,36 @@
                             {
                                 <span class="muted small">machine not reporting</span>
                             }
-                            <button type="button" title="@(item.IsArchived ? "Stop listing this. Nothing on the machine changes: the archive stays where it is." : "Stop listing this. Nothing on the machine changes.")" @onclick="() => Tombstones.ForgetAsync(t.Id)">Forget</button>
+                            <ConfirmButton Label="Forget" Class="" Ask="@($"Forget {t.Name}?")" Confirm="@($"Forget {t.Name}")"
+                                           Tooltip="@(item.IsArchived ? "Stop listing this. Nothing on the machine changes: the archive stays where it is. You confirm first." : "Stop listing this. Nothing on the machine changes. You confirm first.")"
+                                           OnConfirm="() => Tombstones.ForgetAsync(t.Id)">
+                                @if (item.IsArchived)
+                                {
+                                    <p>
+                                        This is the hub's only record of the archive. Once it is forgotten, <strong>Restore is no longer offered</strong> for it here,
+                                        and the hub cannot check the archive against its SHA-256 any more.
+                                    </p>
+                                    <p>
+                                        Nothing on @t.MachineName changes. The archive stays
+                                        @if (t.ArchivePath is { } archivePath)
+                                        {
+                                            <span>at <code class="mono">@archivePath</code></span>
+                                        }
+                                        else
+                                        {
+                                            <span>in that machine's archive folder</span>
+                                        }
+                                        and can still be unpacked there by hand.
+                                    </p>
+                                }
+                                else
+                                {
+                                    <p>
+                                        It stops being listed, and Re-clone is no longer offered for it here. Nothing on @t.MachineName changes:
+                                        the copy in the trash stays there until that machine's trash is emptied.
+                                    </p>
+                                }
+                            </ConfirmButton>
                         </td>
                     </tr>
                 }

@@ -14,6 +14,8 @@
     --warn-bg: rgba(210, 153, 34, .15);
     --danger: #f85149;
     --danger-bg: rgba(248, 81, 73, .15);
+    /* A filled red with white text on it: 6.5:1 (--danger would be 3.4:1). */
+    --danger-strong: #b62324;
     --info: #6cb6ff;
     --info-bg: rgba(108, 182, 255, .14);
     --neutral-bg: rgba(139, 150, 165, .16);
@@ -51,6 +53,7 @@
         --warn-bg: rgba(154, 103, 0, .12);
         --danger: #cf222e;
         --danger-bg: rgba(207, 34, 46, .1);
+        --danger-strong: #cf222e;
         --info: #0969da;
         --info-bg: rgba(9, 105, 218, .1);
         --neutral-bg: rgba(95, 107, 122, .12);
@@ -181,6 +184,8 @@ button, .btn {
 button:hover, .btn:hover { border-color: var(--accent); text-decoration: none; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.danger { color: var(--danger); }
+/* The confirm button of a dialog for something that cannot be undone (ConfirmButton). */
+button.primary.danger { background: var(--danger-strong); border-color: var(--danger-strong); color: #fff; }
 button.toggle.on { background: var(--info-bg); border-color: var(--accent); color: var(--accent); }
 button.copy.copied { color: var(--ok); border-color: var(--ok); }
 

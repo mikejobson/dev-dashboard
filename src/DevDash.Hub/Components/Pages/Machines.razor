@@ -198,7 +198,22 @@ else
                             }
                         </td>
                         <td class="right cell-buttons">
-                            <button type="button" class="danger" title="Remove this machine's data from the hub. It reappears if its agent reports again." @onclick="() => ForgetAsync(machine.MachineId)">Forget</button>
+                            <ConfirmButton Label="Forget" Ask="@($"Forget {machine.Machine.Hostname}?")" Confirm="@($"Forget {machine.Machine.Hostname}")"
+                                           Tooltip="Remove this machine's data from the hub. It reappears if its agent reports again. You confirm first."
+                                           OnConfirm="() => ForgetAsync(machine.MachineId)">
+                                <p>
+                                    The hub deletes everything it holds about @machine.Machine.Hostname: its last scan, and <strong>its history</strong>
+                                    (the daily disk, at-risk and unpushed figures on the History page). That history cannot be brought back.
+                                </p>
+                                <p>
+                                    Nothing on the machine changes, and its API key still works. If its agent reports again, the machine comes back
+                                    with a fresh scan and its history starts again from that day.
+                                    @if (!online)
+                                    {
+                                        <span>It was last seen @Fmt.Ago(machine.LastSeenAt, Now).</span>
+                                    }
+                                </p>
+                            </ConfirmButton>
                         </td>
                     </tr>
                 }
@@ -518,7 +533,14 @@ else
                     <td class="right cell-buttons">
                         @if (key.RevokedAt is null)
                         {
-                            <button type="button" class="danger" @onclick="() => RevokeAsync(key.Id)">Revoke</button>
+                            <ConfirmButton Label="Revoke" Ask="@($"Revoke the key “{key.Label}”?")" Confirm="Revoke key"
+                                           Tooltip="Stop this key working. You confirm first." OnConfirm="() => RevokeAsync(key.Id)">
+                                <p>
+                                    @(key.MachineId is { } keyMachine ? $"The agent on {HostOf(keyMachine)}" : "Any agent that uses it")
+                                    is refused from its next report: it shows as offline here and takes no actions <strong>until it is given a new key</strong>.
+                                </p>
+                                <p>A revoked key cannot be turned back on. To bring that agent back, issue a new key below and put it in the agent's key file on that machine.</p>
+                            </ConfirmButton>
                         }
                         else
                         {
@@ -697,6 +719,10 @@ else
         await Keys.RevokeAsync(id);
         await LoadAsync();
     }
+
+    /// <summary>A machine's name for a key bound to it, or its id when it has not reported.</summary>
+    private string HostOf(string machineId) =>
+        _machines.FirstOrDefault(m => string.Equals(m.MachineId, machineId, StringComparison.OrdinalIgnoreCase))?.Machine.Hostname ?? machineId;
 
     private async Task ForgetAsync(string machineId)
     {

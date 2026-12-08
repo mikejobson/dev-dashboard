@@ -93,8 +93,19 @@ public sealed class SquashDetector(GitRunner git)
             return null;
         }
 
+        // A merge commit on the branch can carry changes of its own (conflict resolutions, edits made during the
+        // merge) that no patch id covers, and --no-merges below would not see. Then only the whole-change
+        // comparison of step 2 can prove anything.
+        var merges = await run(["rev-list", "--count", "--merges", $"{trunk}..{tip}"]).ConfigureAwait(false);
+        if (!merges.Ok || !int.TryParse(merges.StdOut.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var mergeCount))
+        {
+            return null;
+        }
+
         // 1. Rebased or cherry-picked: every commit of the branch has a commit with the same patch on the trunk.
-        var right = await run(["log", "--cherry-mark", "--right-only", "--no-merges", "--format=%m%H", "-n", "501", $"{trunk}...{tip}"]).ConfigureAwait(false);
+        var right = mergeCount > 0
+            ? new GitResult(1, "", "", false)
+            : await run(["log", "--cherry-mark", "--right-only", "--no-merges", "--format=%m%H", "-n", "501", $"{trunk}...{tip}"]).ConfigureAwait(false);
         if (right.Ok)
         {
             var marks = Lines(right.StdOut);

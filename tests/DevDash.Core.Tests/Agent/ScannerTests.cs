@@ -862,6 +862,44 @@ public sealed class ScannerTests : IDisposable
     public void Only_the_exact_git_lfs_filter_commands_are_let_through(string key, string value, bool standard) =>
         Assert.Equal(standard, GitRunner.IsStandardLfs(key, value));
 
+    [Fact]
+    public async Task Edits_made_inside_an_unpushed_merge_commit_are_not_taken_for_a_rebase()
+    {
+        string Commit(string file, string text, string subject)
+        {
+            File.WriteAllText(Path.Combine(Widget, file), text);
+            Git(Widget, "add", file);
+            Git(Widget, "commit", "-q", "-m", subject);
+            return Git(Widget, "rev-parse", "HEAD");
+        }
+
+        // "topic": one commit, plus a merge of a local helper branch whose merge commit carries a hand edit.
+        Git(Widget, "checkout", "-q", "-b", "helper");
+        Commit("helper.txt", "helper\n", "helper");
+        Git(Widget, "checkout", "-q", "main");
+        Git(Widget, "checkout", "-q", "-b", "topic");
+        var work = Commit("topic.txt", "topic\n", "topic work");
+        Git(Widget, "merge", "-q", "--no-ff", "--no-commit", "helper");
+        File.WriteAllText(Path.Combine(Widget, "evil.txt"), "only in the merge commit\n");
+        Git(Widget, "add", "evil.txt");
+        Git(Widget, "commit", "-q", "-m", "merge helper, with an edit");
+
+        // The trunk takes the topic commit and the helper commit, but never the edit made in the merge.
+        Git(Widget, "checkout", "-q", "main");
+        Git(Widget, "cherry-pick", work);
+        Git(Widget, "cherry-pick", Git(Widget, "rev-parse", "helper"));
+        Git(Widget, "push", "-q", "origin", "main");
+        Git(Widget, "branch", "-q", "-D", "helper");
+        Git(Widget, "fetch", "-q");
+
+        var entry = (await CreateScanner(autoFetch: false).ScanAsync(new ScanRequest(AllowFetch: false, SizeMode.CachedOnly), CancellationToken.None)).Entries.Single(e => e.Name == "widget");
+        var topic = entry.Git!.Branches.Single(b => b.Name == "topic");
+
+        Assert.False(topic.OnRemote);
+        Assert.Null(topic.SquashMergedInto);
+        Assert.Contains(DevDash.Core.Safety.RepoSafety.Assess(entry, DateTimeOffset.UtcNow).Risks, r => r.Subject == "topic");
+    }
+
     [Theory]
     [InlineData("[]")]
     [InlineData("\"just a string\"")]

@@ -65,7 +65,7 @@
                                 }
                                 else if (alert.Attempts >= AlertPlanner.MaxAttempts)
                                 {
-                                    <span class="chip danger" title="Every channel failed @alert.Attempts times. See the delivery log.">not delivered</span>
+                                    <span class="chip danger" title="Every channel failed @alert.Attempts times. It is tried again every hour, and at once after saving the settings or a test message that gets through. See the delivery log.">not delivered</span>
                                 }
                                 else if (alert.Attempts > 0)
                                 {
@@ -164,6 +164,13 @@
         </div>
         <div class="alert-trigger">
             <label class="check"><input type="checkbox" @bind="_edit.Triggers.T3Done.Enabled" /> A T3 thread DevDash started opens a pull request or settles</label>
+        </div>
+        <div class="alert-trigger">
+            <label class="check"><input type="checkbox" @bind="_edit.Triggers.HubDiskLow.Enabled" /> The hub's disk is running out of room</label>
+            <span class="alert-with">under <input type="number" min="1" @bind="_edit.Triggers.HubDiskLow.MinFreeGb" aria-label="Gigabytes free" /> GB free</span>
+        </div>
+        <div class="alert-trigger">
+            <label class="check"><input type="checkbox" @bind="_edit.Triggers.BackupFailed.Enabled" /> The hub's backup fails, or none has worked for two days</label>
         </div>
         <div class="alert-trigger">
             <label class="check"><input type="checkbox" @bind="_edit.Triggers.DailyDigest.Enabled" /> A daily digest</label>
@@ -334,7 +341,8 @@
                 ? "Saved"
                 : $"Saved. The address changed, so the {string.Join(", ", cleared.Select(AlertSettings.SecretLabel))} saved for the old one {(cleared.Count == 1 ? "was" : "were")} removed: enter {(cleared.Count == 1 ? "it" : "them")} again.";
 
-            // What was waiting for a channel can go now.
+            // What was waiting for a channel can go now, however often it has failed before.
+            await AlertRuns.ResetAttemptsAsync();
             await AlertRuns.EvaluateAsync();
         });
     }
@@ -383,7 +391,7 @@
 
     private static string KindClass(string trigger) => trigger switch
     {
-        AlertTriggers.AtRisk or AlertTriggers.Diverged or AlertTriggers.CiFailed => "danger",
+        AlertTriggers.AtRisk or AlertTriggers.Diverged or AlertTriggers.CiFailed or AlertTriggers.HubDiskLow or AlertTriggers.BackupFailed => "danger",
         AlertTriggers.MachineOffline or AlertTriggers.ActionFailed or AlertTriggers.T3NeedsInput => "warn",
         _ => "muted",
     };

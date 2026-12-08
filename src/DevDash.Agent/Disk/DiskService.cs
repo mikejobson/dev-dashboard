@@ -155,7 +155,7 @@ public sealed class DiskWorker(DiskService disk, IOptionsMonitor<AgentOptions> o
                         await disk.CollectAsync(stoppingToken).ConfigureAwait(false);
                         rescans?.RequestMachine();
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
                     {
                         logger.LogWarning("Could not measure the developer caches: {Error}", ex.Message);
                     }

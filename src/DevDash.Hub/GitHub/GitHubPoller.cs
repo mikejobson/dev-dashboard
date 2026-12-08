@@ -103,7 +103,8 @@ public sealed class GitHubPoller(
         try
         {
             var keys = LocalRemoteKeys();
-            var snapshot = await client.PollAsync(keys, ct, store.Current.LocalRemotes);
+            // What the last poll found stands in for any part of this one that fails.
+            var snapshot = await client.PollAsync(keys, ct, store.Current.LocalRemotes, store.HasData ? store.Current : null);
             await store.SetAsync(snapshot, ct);
             // Keys this poll had no answer for (over the per-poll cap, or not checkable) do not wake the next one early.
             _unanswered = keys.Where(k => !snapshot.LocalRemotes.ContainsKey(k)).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -111,10 +112,20 @@ public sealed class GitHubPoller(
                 snapshot.PullRequests.Count, snapshot.Issues.Count, snapshot.RecentRepos.Count, snapshot.Organizations.Count,
                 snapshot.LocalRemotes.Count, snapshot.Warnings.Count);
         }
-        catch (Exception ex) when (ex is GitHubAuthException or GitHubQueryException or HttpRequestException or System.Text.Json.JsonException or KeyNotFoundException
-            || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            logger.LogWarning("GitHub poll failed: {Error}", ex.Message);
+            // Anything at all (a full disk failing the save, an answer shaped unlike any before): the last good
+            // snapshot stays, the page says why, and the next poll tries again. An exception escaping here would
+            // stop the whole hub, and Docker would restart it into the same failure.
+            if (ex is GitHubAuthException or GitHubQueryException or HttpRequestException or System.Text.Json.JsonException or KeyNotFoundException or OperationCanceledException)
+            {
+                logger.LogWarning("GitHub poll failed: {Error}", ex.Message);
+            }
+            else
+            {
+                logger.LogError(ex, "GitHub poll failed");
+            }
+
             store.SetStatus(s => s with { Polling = false, LastAttemptAt = time.GetUtcNow(), LastError = ex.Message });
         }
     }

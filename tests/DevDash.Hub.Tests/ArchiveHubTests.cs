@@ -261,7 +261,7 @@ public class ArchiveHubTests
     // ---- claiming and leases ----------------------------------------------------------------------
 
     [Fact]
-    public async Task A_long_action_ends_a_claim_and_gets_a_long_lease()
+    public async Task A_long_action_is_claimed_alone_and_gets_a_long_lease()
     {
         var clock = new Clock(DateTimeOffset.UtcNow);
         var (factory, agent) = await HubAsync(factory: new HubFactory { Time = clock });
@@ -272,9 +272,9 @@ public class ArchiveHubTests
         Assert.True((await queue.QueueAsync("mac", ArchiveOf(factory, "old"), "me")).Ok);
         Assert.True((await queue.QueueAsync("mac", AgentAction.Fetch("/dev/old"), "me")).Ok);
 
-        // The fetch before it comes along; the one after waits for the next claim, not behind the archive.
-        var first = await ClaimAsync(agent);
-        Assert.Equal([AgentActionKind.Fetch, AgentActionKind.ArchiveProject], first.Select(a => a.Action.Kind));
+        // One action a claim (0.8.5): nothing waits behind the archive on a lease that is already running.
+        Assert.Equal(AgentActionKind.Fetch, Assert.Single(await ClaimAsync(agent)).Action.Kind);
+        Assert.Equal(AgentActionKind.ArchiveProject, Assert.Single(await ClaimAsync(agent)).Action.Kind);
         var second = Assert.Single(await ClaimAsync(agent));
         Assert.Equal("/dev/old", second.Action.RepoPath);
 
@@ -288,7 +288,8 @@ public class ArchiveHubTests
         clock.Now += TimeSpan.FromMinutes(200);
         await queue.ExpireStaleAsync();
         Assert.Equal(AgentActionStatus.Failed, (await queue.RecentAsync()).Single(r => r.Kind == AgentActionKind.ArchiveProject).Status);
-        Assert.Empty(await TombstoneRowsAsync(factory));
+        // Its tombstone waits, unconfirmed, for a late result or a scan without the folder (0.8.5).
+        Assert.Null(Assert.Single(await TombstoneRowsAsync(factory)).RemovedAt);
     }
 
     // ---- restore ----------------------------------------------------------------------------------

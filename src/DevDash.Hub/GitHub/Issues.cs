@@ -183,7 +183,7 @@ public sealed partial class GitHubIssuesClient(HttpClient http, IGitHubTokenProv
     /// that label's name). GitHub lists events oldest first, so this reads the first page only to learn from
     /// its <c>Link</c> header which page is last, then walks back from the last page, newest event first, for
     /// at most <see cref="MaxEventPages"/> pages (the newest 300 events). Null when no such event is among
-    /// them, or they could not be read.
+    /// them. Throws when they could not be read (<see cref="HttpRequestException"/>, <see cref="JsonException"/>).
     /// </summary>
     public async Task<string?> LatestLabelerAsync(string repoKey, int number, string label, CancellationToken ct)
     {
@@ -194,19 +194,10 @@ public sealed partial class GitHubIssuesClient(HttpClient http, IGitHubTokenProv
 
         var path = $"/repos/{owner}/{name}/issues/{number.ToString(CultureInfo.InvariantCulture)}/events?per_page=100&page=";
         var first = await EventPageAsync(path + "1", ct);
-        if (first is null)
-        {
-            return null;
-        }
-
-        var last = first.Value.LastPage ?? 1;
+        var last = first.LastPage ?? 1;
         for (var page = last; page >= 1 && page > last - MaxEventPages; page--)
         {
-            var events = page == 1 ? first.Value.Events : (await EventPageAsync(path + page.ToString(CultureInfo.InvariantCulture), ct))?.Events;
-            if (events is null)
-            {
-                return null;
-            }
+            var events = page == 1 ? first.Events : (await EventPageAsync(path + page.ToString(CultureInfo.InvariantCulture), ct)).Events;
 
             for (var i = events.Count - 1; i >= 0; i--)
             {
@@ -220,20 +211,24 @@ public sealed partial class GitHubIssuesClient(HttpClient http, IGitHubTokenProv
         return null;
     }
 
-    /// <summary>One page of an issue's events, oldest first, and the number of the last page when there is more than one.</summary>
-    private async Task<(IReadOnlyList<(string? Event, string? Label, string? Actor)> Events, int? LastPage)?> EventPageAsync(string path, CancellationToken ct)
+    /// <summary>
+    /// One page of an issue's events, oldest first, and the number of the last page when there is more than one.
+    /// Throws <see cref="HttpRequestException"/> when GitHub does not answer with the page: that is not the same as
+    /// "nobody added the label", and must not be remembered as it.
+    /// </summary>
+    private async Task<(IReadOnlyList<(string? Event, string? Label, string? Actor)> Events, int? LastPage)> EventPageAsync(string path, CancellationToken ct)
     {
         using var request = await RequestAsync(HttpMethod.Get, path, ct);
         using var response = await http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {
-            return null;
+            throw new HttpRequestException($"GitHub returned {(int)response.StatusCode} for the issue's events.", null, response.StatusCode);
         }
 
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         if (doc.RootElement.ValueKind != JsonValueKind.Array)
         {
-            return null;
+            throw new HttpRequestException("GitHub did not answer with a list of the issue's events.");
         }
 
         var events = doc.RootElement.EnumerateArray()

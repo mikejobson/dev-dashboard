@@ -162,7 +162,7 @@ public class GitHubClientTests
         Assert.True(snapshot.LocalRemotes["github.com/acme/widget"].Found);
         Assert.True(snapshot.LocalRemotes["github.com/acme/archived"].Repo!.IsArchived);
         Assert.False(snapshot.LocalRemotes["github.com/acme/deleted"].Found);
-        Assert.False(snapshot.LocalRemotes.ContainsKey("github.com/acme/sso"));
+        Assert.True(snapshot.LocalRemotes["github.com/acme/sso"] is { Found: false, Forbidden: true });
         Assert.Contains(snapshot.Warnings, w => w.Contains("acme/sso"));
         Assert.Contains(snapshot.Warnings, w => w.Contains("hidden-from-graphql") && w.Contains("SSO required"));
 
@@ -284,6 +284,94 @@ public class GitHubClientTests
         var stale = second.LocalRemotes.ToDictionary(kv => kv.Key, kv => kv.Value with { CheckedAt = kv.Value.CheckedAt - GitHubClient.NotFoundFor }, StringComparer.OrdinalIgnoreCase);
         await client.PollAsync(keys, CancellationToken.None, stale);
         Assert.Equal(GitHubClient.MaxLookupsPerPoll, asked.Count);
+    }
+
+    [Fact]
+    public async Task A_part_of_a_poll_that_fails_keeps_what_the_previous_poll_had_and_says_so()
+    {
+        var client = Client(new StubHandler(Default));
+        var keys = new[] { "github.com/acme/widget", "github.com/acme/archived", "github.com/acme/deleted" };
+        var good = await client.PollAsync(keys, CancellationToken.None);
+        Assert.Empty(good.Stale); // no previous poll to fall back on
+
+        // Next time the review-requested search answers 502 twice, the merged search 403, the issue mentions a
+        // GraphQL rate limit, the acme organisation fails, and the lookup batch answers 502.
+        var failing = new StubHandler((url, body) =>
+        {
+            if (body.Contains("review-requested:@me") || body.Contains("r0: repository"))
+            {
+                return (HttpStatusCode.BadGateway, "");
+            }
+
+            if (body.Contains("is:merged"))
+            {
+                return (HttpStatusCode.Forbidden, "");
+            }
+
+            if (body.Contains("mentions:@me") || (body.Contains("organization(login") && !body.Contains("hidden-from-graphql")))
+            {
+                return (HttpStatusCode.OK, """{ "data": null, "errors": [ { "type": "RATE_LIMITED", "message": "API rate limit exceeded" } ] }""");
+            }
+
+            return Default(url, body);
+        });
+
+        var next = await Client(failing).PollAsync(keys, CancellationToken.None, previous: good);
+
+        // The review request (PR 3) is still listed, with its last known CI state: no alert clears and re-fires.
+        Assert.Equal([1, 2, 3, 4], next.PullRequests.Select(p => p.Number).Order());
+        Assert.True(next.PullRequests.Single(p => p.Number == 3) is { ReviewRequested: true, Authored: false, Ci: CiState.Pending });
+        Assert.True(next.PullRequests.Single(p => p.Number == 1) is { Authored: true, Assigned: true, ReviewRequested: false });
+        Assert.Equal(good.MergedPullRequests, next.MergedPullRequests); // squash-merge detection does not flip
+        Assert.Equal(good.Issues.Select(i => (i.Url, i.Assigned, i.Mentioned)), next.Issues.Select(i => (i.Url, i.Assigned, i.Mentioned)));
+        Assert.Equal(good.RecentRepos, next.RecentRepos);
+        Assert.Equal(good.LocalRemotes.Keys.Order(), next.LocalRemotes.Keys.Order()); // no tracked repo is dropped
+        Assert.True(next.LocalRemotes["github.com/acme/archived"].Found);
+        Assert.Contains("pull requests (review requested)", next.Stale);
+        Assert.Contains("merged pull requests", next.Stale);
+        Assert.Contains("issues (mentions)", next.Stale);
+        Assert.Contains("repositories of acme, hidden-from-graphql", next.Stale); // that one always needs SSO
+        Assert.Contains("repository lookups", next.Stale);
+
+        // A part that worked is not padded with old data: PR 4 is no longer assigned, so it goes.
+        var unassigned = new StubHandler((url, body) => body.Contains("is:pr assignee:@me") ? (HttpStatusCode.OK, Search(Pr(1, "FAILURE"))) : Default(url, body));
+        var later = await Client(unassigned).PollAsync(keys, CancellationToken.None, previous: next);
+        Assert.Equal([1, 2, 3], later.PullRequests.Select(p => p.Number).Order());
+        Assert.Equal(["repositories of hidden-from-graphql"], later.Stale);
+    }
+
+    [Fact]
+    public async Task A_repository_GitHub_will_not_show_is_asked_about_again_only_after_hours()
+    {
+        var asked = 0;
+        var handler = new StubHandler((url, body) =>
+        {
+            if (!body.Contains("r0: repository"))
+            {
+                return Default(url, body);
+            }
+
+            asked++;
+            // Two errors for the one alias: the lookup must not trip over the duplicate.
+            return (HttpStatusCode.OK, """
+                { "data": { "r0": null }, "errors": [ { "type": "FORBIDDEN", "path": ["r0"], "message": "SSO" }, { "type": "FORBIDDEN", "path": ["r0", "owner"], "message": "SSO" } ] }
+                """);
+        });
+        var client = Client(handler);
+
+        var first = await client.PollAsync(["github.com/acme/sso"], CancellationToken.None);
+        Assert.Equal(1, asked);
+        Assert.True(first.LocalRemotes["github.com/acme/sso"] is { Found: false, Forbidden: true });
+        Assert.Single(first.Warnings, w => w.Contains("acme/sso"));
+
+        // The next poll (five minutes on) neither asks nor warns again.
+        var second = await client.PollAsync(["github.com/acme/sso"], CancellationToken.None, previous: first);
+        Assert.Equal(1, asked);
+        Assert.DoesNotContain(second.Warnings, w => w.Contains("acme/sso"));
+
+        var old = first with { LocalRemotes = first.LocalRemotes.ToDictionary(kv => kv.Key, kv => kv.Value with { CheckedAt = kv.Value.CheckedAt - GitHubClient.NotFoundFor }) };
+        await client.PollAsync(["github.com/acme/sso"], CancellationToken.None, previous: old);
+        Assert.Equal(2, asked);
     }
 
     [Fact]

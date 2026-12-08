@@ -341,6 +341,95 @@ public class RemovalTests
     }
 
     [Fact]
+    public async Task Removals_are_handed_out_one_a_claim_so_each_lease_starts_when_its_agent_gets_to_it()
+    {
+        var clock = new Clock(DateTimeOffset.UtcNow);
+        var (factory, agent) = await HubAsync(factory: new HubFactory { Time = clock });
+        using var _ = factory;
+        var queue = Queue(factory);
+
+        // Three confirmed at once on the Safety page; a refresh asked for behind them.
+        Assert.True((await queue.QueueAsync("mac", Removal(factory, "clean"), "me")).Ok);
+        Assert.True((await queue.QueueAsync("mac", Removal(factory, "app"), "me")).Ok);
+        Assert.True((await queue.QueueAsync("mac", Removal(factory, "caveats", [".env", "local.db"]), "me")).Ok);
+        Assert.True((await queue.QueueAsync("mac", AgentAction.Refresh("/dev/busy"), "me")).Ok);
+
+        // Each removal takes four minutes (a slow fetch, a rescan, the move). With one lease clock for the batch,
+        // the second would have failed as "never reported" while it was still running. And what waits behind
+        // does not expire as "never picked up" while the agent is busy with the ones before it.
+        foreach (var name in new[] { "clean", "app", "caveats" })
+        {
+            var claimed = Assert.Single(await ClaimAsync(agent));
+            Assert.Equal("/dev/" + name, claimed.Action.RepoPath);
+            clock.Now += TimeSpan.FromMinutes(4);
+            Assert.Equal(0, await queue.ExpireStaleAsync());
+            (await ResultAsync(agent, claimed.Id, true, $"Moved /dev/{name} to the Trash.")).EnsureSuccessStatusCode();
+        }
+
+        Assert.Equal(AgentActionKind.Refresh, Assert.Single(await ClaimAsync(agent)).Action.Kind);
+        Assert.Equal(3, (await queue.RecentAsync()).Count(r => r is { Kind: AgentActionKind.RemoveProject, Status: AgentActionStatus.Succeeded }));
+    }
+
+    [Fact]
+    public async Task A_result_that_arrives_after_the_lease_ran_out_is_taken_and_confirms_the_tombstone()
+    {
+        var clock = new Clock(DateTimeOffset.UtcNow);
+        var (factory, agent) = await HubAsync(factory: new HubFactory { Time = clock });
+        using var _ = factory;
+        var queue = Queue(factory);
+        Assert.True((await queue.QueueAsync("mac", Removal(factory, "clean"), "me")).Ok);
+        var claimed = Assert.Single(await ClaimAsync(agent));
+
+        // The hub restarts, or the network drops, while the agent works: nothing is heard for six minutes.
+        clock.Now += TimeSpan.FromMinutes(6);
+        Assert.Equal(1, await queue.ExpireStaleAsync());
+        var row = Assert.Single(await queue.RecentAsync());
+        Assert.Equal(AgentActionStatus.Failed, row.Status);
+        Assert.Equal(clock.Now, row.LeaseExpiredAt);
+        Assert.Contains("never reported a result", row.Output);
+        Assert.Empty(await Tombstones(factory).ListAsync()); // not confirmed...
+        await using (var db = await factory.Services.GetRequiredService<IDbContextFactory<DevDashDbContext>>().CreateDbContextAsync())
+        {
+            Assert.Equal(1, await db.RemovedProjects.CountAsync()); // ...but not thrown away either
+        }
+
+        // The agent's kept result gets through: the record is corrected, and the project can be cloned back.
+        (await ResultAsync(agent, claimed.Id, true, "Moved /dev/clean to the Trash.")).EnsureSuccessStatusCode();
+        await ReportAsync(agent, Snapshot(Machine("mac"), Entries().Where(e => e.Name != "clean").ToArray()));
+        row = Assert.Single(await queue.RecentAsync());
+        Assert.True(row is { Status: AgentActionStatus.Succeeded, LeaseExpiredAt: null, Output: "Moved /dev/clean to the Trash." });
+        Assert.NotNull(Assert.Single(await Tombstones(factory).ListAsync()).CloneAction);
+
+        // Taken once: the same result again is refused.
+        Assert.Equal(HttpStatusCode.NotFound, (await ResultAsync(agent, claimed.Id, true)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_removal_whose_result_never_comes_is_confirmed_once_the_machine_no_longer_reports_the_folder()
+    {
+        var clock = new Clock(DateTimeOffset.UtcNow);
+        var (factory, agent) = await HubAsync(factory: new HubFactory { Time = clock });
+        using var _ = factory;
+        var queue = Queue(factory);
+        Assert.True((await queue.QueueAsync("mac", Removal(factory, "clean"), "me")).Ok);
+        Assert.True((await queue.QueueAsync("mac", Removal(factory, "app"), "me")).Ok);
+        Assert.Single(await ClaimAsync(agent));
+        clock.Now += TimeSpan.FromMinutes(1);
+        Assert.Single(await ClaimAsync(agent));
+        clock.Now += TimeSpan.FromMinutes(6);
+        Assert.Equal(2, await queue.ExpireStaleAsync());
+
+        // A scan from after the hub gave up: clean is gone, app is still there (the agent never got to it).
+        clock.Now += TimeSpan.FromMinutes(1);
+        await ReportAsync(agent, Snapshot(Machine("mac"), Entries().Where(e => e.Name != "clean").ToArray()));
+        await queue.ExpireStaleAsync();
+
+        var removed = Assert.Single(await Tombstones(factory).ListAsync());
+        Assert.Equal("/dev/clean", removed.Tombstone.Path);
+        Assert.Equal(clock.Now, removed.Tombstone.RemovedAt);
+    }
+
+    [Fact]
     public async Task A_tombstone_goes_when_the_folder_is_back_or_it_is_forgotten()
     {
         var (factory, agent) = await HubAsync();

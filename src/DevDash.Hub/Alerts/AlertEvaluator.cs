@@ -27,6 +27,8 @@ public static class AlertTriggers
     public const string Digest = "digest";
     public const string T3NeedsInput = "t3-needs-input";
     public const string T3Done = "t3-done";
+    public const string HubDiskLow = "hub-disk-low";
+    public const string BackupFailed = "backup-failed";
 
     /// <summary>Several new alerts sent as one.</summary>
     public const string Summary = "summary";
@@ -42,6 +44,8 @@ public static class AlertTriggers
         Digest => "daily digest",
         T3NeedsInput => "T3 needs input",
         T3Done => "T3 thread done",
+        HubDiskLow => "hub disk low",
+        BackupFailed => "backup failed",
         Summary => "summary",
         Test => "test",
         _ => trigger,
@@ -103,6 +107,13 @@ public sealed record AlertInputs
     /// <summary>Since when the hub has seen each working tree at risk without a break (§22), by machine and path.</summary>
     public IReadOnlyDictionary<(string MachineId, string Path), History.RiskEpisodeEntity> RiskEpisodes { get; init; } =
         new Dictionary<(string MachineId, string Path), History.RiskEpisodeEntity>();
+
+    /// <summary>Space on the disk that holds the hub's data directory. Null when the system would not say.</summary>
+    public Backup.DiskSpace? HubDisk { get; init; }
+
+    /// <summary>How the last backup went, and whether daily backups are on.</summary>
+    public Backup.BackupStatus? Backup { get; init; }
+    public bool BackupsEnabled { get; init; }
 }
 
 /// <summary>Turns the hub's current state into the list of things that should be alerting. Pure.</summary>
@@ -142,6 +153,16 @@ public static class AlertEvaluator
         if (triggers.T3NeedsInput.Enabled || triggers.T3Done.Enabled)
         {
             result.AddRange(T3(inputs, triggers));
+        }
+
+        if (triggers.HubDiskLow.Enabled && HubDiskLow(inputs, triggers.HubDiskLow) is { } disk)
+        {
+            result.Add(disk);
+        }
+
+        if (triggers.BackupFailed.Enabled && BackupFailed(inputs, now) is { } backup)
+        {
+            result.Add(backup);
         }
 
         // A repo tagged quiet (archived) alerts about nothing: the one place that is checked. Its open alerts
@@ -363,9 +384,72 @@ public static class AlertEvaluator
                     ExternalUrl = Fmt.SafeLink(prs.FirstOrDefault()?.Url) ?? Fmt.SafeLink(thread.Link),
                     Severity = AlertSeverity.Info,
                     RepoKey = row.RepoKey.Length > 0 ? row.RepoKey : null,
+                    // Sent once: a thread that is done stays done, whatever the snapshots say about it later.
+                    IsEvent = true,
                 };
             }
         }
+    }
+
+    /// <summary>Below the free space the trigger asks for: the database, its log and the backups all need room.</summary>
+    public static AlertCandidate? HubDiskLow(AlertInputs inputs, HubDiskTriggerOptions options) =>
+        inputs.HubDisk is { } disk && disk.FreeBytes < options.MinFreeGb * 1024L * 1024 * 1024
+            ? new AlertCandidate
+            {
+                Key = AlertCandidate.MakeKey(AlertTriggers.HubDiskLow, "hub"),
+                Trigger = AlertTriggers.HubDiskLow,
+                Title = $"Hub disk low: {Fmt.Size(disk.FreeBytes)} free",
+                Body = $"The disk that holds the hub's data has {Fmt.Size(disk.FreeBytes)} free of {Fmt.Size(disk.TotalBytes)} ({disk.FreePercent:0.#}%). "
+                    + "When it is full the hub can no longer save snapshots, settings or backups.",
+                Path = "machines#backups",
+                Severity = AlertSeverity.High,
+            }
+            : null;
+
+    /// <summary>How long without a backup that worked, while backups are on, before it alerts.</summary>
+    public static readonly TimeSpan BackupOverdue = TimeSpan.FromDays(2);
+
+    /// <summary>The last backup failed; or backups are on and none has worked for <see cref="BackupOverdue"/>.</summary>
+    public static AlertCandidate? BackupFailed(AlertInputs inputs, DateTimeOffset now)
+    {
+        if (inputs.Backup is not { } status)
+        {
+            return null;
+        }
+
+        string? why = status.LastError is { } error
+            ? $"The last attempt failed: {Short(error, 300)}"
+            : inputs.BackupsEnabled && now - (status.LastSuccessAt ?? inputs.HubUpSince) > BackupOverdue
+                ? status.LastSuccessAt is { } last ? $"The last one that worked was made {Fmt.Date(last)}." : "None has been made yet."
+                : null;
+        return why is null
+            ? null
+            : new AlertCandidate
+            {
+                Key = AlertCandidate.MakeKey(AlertTriggers.BackupFailed, "hub"),
+                Trigger = AlertTriggers.BackupFailed,
+                Title = "Hub backup failed",
+                Body = why + " The Machines page can make one now.",
+                Path = "machines#backups",
+                Severity = AlertSeverity.High,
+            };
+    }
+
+    /// <summary>
+    /// The T3 alerts that must not clear now: those for threads started on a machine whose agent says T3 Code is
+    /// not answering (or no longer reports on T3 at all). Its threads are left out of the snapshot then, which says
+    /// nothing about whether they are still waiting or done; clearing would send the same alert again when T3 is back.
+    /// </summary>
+    public static IReadOnlySet<string> HeldT3Keys(AlertInputs inputs)
+    {
+        var silent = inputs.Machines
+            .Where(m => m.Machine.T3 is not { Available: true, Problem: null })
+            .Select(m => m.MachineId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return inputs.StartedThreads
+            .Where(t => t.ThreadId is not null && silent.Contains(t.MachineId))
+            .SelectMany(t => new[] { AlertCandidate.MakeKey(AlertTriggers.T3NeedsInput, t.ThreadId), AlertCandidate.MakeKey(AlertTriggers.T3Done, t.ThreadId) })
+            .ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>The daily digest: "3 repos at risk, 12 safe to remove, 4.2 GB".</summary>

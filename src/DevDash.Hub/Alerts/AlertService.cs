@@ -28,6 +28,7 @@ public sealed class AlertService(
     FindingsService findings,
     GitHubStore github,
     RepoNotes notes,
+    Backup.BackupService backups,
     IDbContextFactory<DevDashDbContext> dbFactory,
     IOptionsMonitor<HubOptions> hub,
     DashboardNotifier notifier,
@@ -66,11 +67,11 @@ public sealed class AlertService(
             var states = await db.AlertStates.ToListAsync(ct);
             var byKey = states.ToDictionary(s => s.Key, StringComparer.Ordinal);
 
-            var inputs = await GatherAsync(db, now, byKey.Keys.ToHashSet(StringComparer.Ordinal), ct);
+            var inputs = await GatherAsync(db, now, states, ct);
             var active = AlertEvaluator.Evaluate(inputs, options.Triggers, now);
             var zone = options.Zone();
             var quiet = options.QuietHours.IsQuiet(TimeOnly.FromTimeSpan(TimeZoneInfo.ConvertTime(now, zone).TimeOfDay));
-            var plan = AlertPlanner.Plan(active, states, options, now, quiet);
+            var plan = AlertPlanner.Plan(active, states, options, now, quiet, AlertEvaluator.HeldT3Keys(inputs));
 
             foreach (var key in plan.Cleared)
             {
@@ -172,8 +173,25 @@ public sealed class AlertService(
         db.AlertDeliveries.Add(new AlertDeliveryEntity { At = now, Channel = channel, Trigger = AlertTriggers.Test, Title = message.Title, Ok = result.Ok, Error = result.Error, IsTest = true });
         await db.SaveChangesAsync(ct);
         await TrimDeliveriesAsync(db, ct);
+        if (result.Ok)
+        {
+            // A channel that works again: what was waiting on it goes at the next evaluation, not in an hour.
+            await ResetAttemptsAsync(ct);
+        }
+
         notifier.Notify(DashboardChange.Alerts);
         return result;
+    }
+
+    /// <summary>
+    /// Forgets the failed attempts of every alert that has not got through (and of the digest), so each is tried at
+    /// the next evaluation. Called when the settings are saved and when a test message gets through.
+    /// </summary>
+    public async Task<int> ResetAttemptsAsync(CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return await db.AlertStates.Where(s => s.Attempts > 0)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.Attempts, 0).SetProperty(a => a.LastAttemptAt, (DateTimeOffset?)null), ct);
     }
 
     /// <summary>The alerts that are open now, newest first. The digest's bookkeeping row is not one of them.</summary>
@@ -195,14 +213,25 @@ public sealed class AlertService(
         return await db.AlertDeliveries.AsNoTracking().OrderByDescending(d => d.Id).Take(take).ToListAsync(ct);
     }
 
-    private async Task<AlertInputs> GatherAsync(DevDashDbContext db, DateTimeOffset now, IReadOnlySet<string> openKeys, CancellationToken ct)
+    private async Task<AlertInputs> GatherAsync(DevDashDbContext db, DateTimeOffset now, IReadOnlyList<AlertStateEntity> states, CancellationToken ct)
     {
+        var openKeys = states.Select(s => s.Key).ToHashSet(StringComparer.Ordinal);
+
+        // A failed action alerts if it failed recently, or if its alert is open and has not gone out yet: held through
+        // quiet hours, or every channel down for a while, it is still sent once rather than forgotten after two hours.
+        var unsent = states.Where(s => s is { IsEvent: true, Trigger: AlertTriggers.ActionFailed, LastNotifiedAt: null }).Select(s => s.Key).ToHashSet(StringComparer.Ordinal);
         var failed = (await db.AgentActions.AsNoTracking()
                 .Where(a => a.Status == AgentActionStatus.Failed && a.Kind != AgentActionKind.Refresh)
                 .OrderByDescending(a => a.Id)
-                .Take(50)
+                .Take(200)
+                .Select(a => new AgentActionEntity
+                {
+                    Id = a.Id, MachineId = a.MachineId, MachineName = a.MachineName, Kind = a.Kind, CommandLine = a.CommandLine,
+                    Status = a.Status, CompletedAt = a.CompletedAt, Output = a.Output,
+                })
                 .ToListAsync(ct))
-            .Where(a => a.CompletedAt is { } at && now - at <= FailedActionWindow)
+            .Where(a => (a.CompletedAt is { } at && now - at <= FailedActionWindow)
+                || unsent.Contains(AlertCandidate.MakeKey(AlertTriggers.ActionFailed, a.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))))
             .ToList();
 
         return new AlertInputs
@@ -217,6 +246,9 @@ public sealed class AlertService(
             OpenKeys = openKeys,
             QuietRepos = (await notes.GetAsync(ct)).QuietKeys,
             RiskEpisodes = (await db.RiskEpisodes.AsNoTracking().ToListAsync(ct)).ToDictionary(e => (e.MachineId, e.Path)),
+            HubDisk = backups.Disk(),
+            Backup = backups.Status,
+            BackupsEnabled = backups.Options.Enabled,
         };
     }
 
@@ -303,7 +335,7 @@ public sealed class AlertWorker(AlertService alerts, AlertSettings settings, Das
                     _wake.Wait(0, CancellationToken.None);
                     await alerts.EvaluateAsync(stoppingToken);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
                 {
                     logger.LogWarning(ex, "Could not evaluate alerts");
                 }

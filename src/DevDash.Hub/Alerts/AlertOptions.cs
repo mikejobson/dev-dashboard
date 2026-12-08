@@ -49,6 +49,7 @@ public sealed class AlertOptions
         Triggers.MachineOffline.Minutes = Math.Clamp(Triggers.MachineOffline.Minutes, 1, 60 * 24 * 365);
         Triggers.MachineOffline.Ignore = Clean(Triggers.MachineOffline.Ignore);
         Triggers.DailyDigest.Time = Clean(Triggers.DailyDigest.Time);
+        Triggers.HubDiskLow.MinFreeGb = Math.Clamp(Triggers.HubDiskLow.MinFreeGb, 1, 10_000);
         Channels.Webhook.Url = Clean(Channels.Webhook.Url);
         Channels.Webhook.Token = Clean(Channels.Webhook.Token);
         Channels.Ntfy.Server = Clean(Channels.Ntfy.Server).TrimEnd('/');
@@ -137,6 +138,20 @@ public sealed class AlertTriggerOptions
 
     /// <summary>A T3 thread the dashboard started opened a pull request, or settled. Off by default.</summary>
     public SimpleTriggerOptions T3Done { get; set; } = new() { Enabled = false };
+
+    /// <summary>The disk that holds the hub's data is running out of room (§26).</summary>
+    public HubDiskTriggerOptions HubDiskLow { get; set; } = new();
+
+    /// <summary>The last backup failed, or none has worked for two days while backups are on (§26).</summary>
+    public SimpleTriggerOptions BackupFailed { get; set; } = new();
+}
+
+public sealed class HubDiskTriggerOptions
+{
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Alert when less than this many gigabytes are free on the disk that holds the data directory.</summary>
+    public int MinFreeGb { get; set; } = 2;
 }
 
 public sealed class SimpleTriggerOptions

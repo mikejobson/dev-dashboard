@@ -290,11 +290,19 @@ public sealed class ReleasePoller(ReleaseClient client, ReleaseStore store, IOpt
             await store.SetAsync(latest, ct);
             logger.LogInformation("Latest agent release: {Version}{Signed}", latest?.Version ?? "none yet", latest is { Signed: false } ? " (not signed)" : "");
         }
-        catch (Exception ex) when (ex is ReleaseQueryException or HttpRequestException or JsonException
-            || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            // Whatever was known before stays: a failed check is no reason to forget the latest release.
-            logger.LogWarning("Could not check for a new agent release: {Error}", ex.Message);
+            // Whatever was known before stays: a failed check is no reason to forget the latest release. Anything
+            // unexpected (a full disk failing the save) is caught too, or it would stop the whole hub.
+            if (ex is ReleaseQueryException or HttpRequestException or JsonException or OperationCanceledException)
+            {
+                logger.LogWarning("Could not check for a new agent release: {Error}", ex.Message);
+            }
+            else
+            {
+                logger.LogError(ex, "Could not check for a new agent release");
+            }
+
             store.SetStatus(s => s with { LastCheckedAt = time.GetUtcNow(), LastError = ex.Message });
         }
         finally

@@ -76,7 +76,7 @@ public sealed class FindingsService(
         });
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var states = (await db.FindingStates.AsNoTracking().ToListAsync(ct)).ToDictionary(s => s.Fingerprint, StringComparer.Ordinal);
+        var states = (await db.FindingStates.AsNoTracking().Select(s => new { s.Fingerprint, s.Status, s.SnoozedUntil }).ToListAsync(ct)).ToDictionary(s => s.Fingerprint, StringComparer.Ordinal);
 
         var runnable = actions.RunnableMachines();
         var recent = await actions.ShownOnFindingsAsync(ct);

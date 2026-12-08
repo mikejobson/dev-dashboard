@@ -358,6 +358,12 @@ public class T3HubTests
         public Dictionary<int, string> Labelers { get; } = [];
         public string CommentsJson { get; set; } = """[{"user":{"login":"bob"},"created_at":"2026-11-18T10:00:00Z","body":"Same here on Safari."}]""";
         public HttpStatusCode WriteStatus { get; set; } = HttpStatusCode.Created;
+
+        /// <summary>What GitHub answers for an issue's events; anything but 200 is a failed lookup.</summary>
+        public HttpStatusCode EventsStatus { get; set; } = HttpStatusCode.OK;
+
+        /// <summary>When set, adding a label fails as a dropped connection would.</summary>
+        public bool LabelsUnreachable { get; set; }
         public List<(string Method, string Url, string Body, string? IfNoneMatch)> Requests { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -372,6 +378,11 @@ public class T3HubTests
 
             if (request.Method != HttpMethod.Get)
             {
+                if (LabelsUnreachable && url.EndsWith("/labels", StringComparison.Ordinal))
+                {
+                    throw new HttpRequestException("The connection was reset.");
+                }
+
                 return new HttpResponseMessage(WriteStatus) { Content = new StringContent("{}") };
             }
 
@@ -390,6 +401,11 @@ public class T3HubTests
             var number = int.Parse(url.Split("/issues/")[1].Split('/')[0], System.Globalization.CultureInfo.InvariantCulture);
             if (url.Contains("/events", StringComparison.Ordinal))
             {
+                if (EventsStatus != HttpStatusCode.OK)
+                {
+                    return new HttpResponseMessage(EventsStatus);
+                }
+
                 return Json(Labelers.TryGetValue(number, out var who)
                     ? $$$"""[{"event":"labeled","label":{"name":"bug"},"actor":{"login":"someone"}},{"event":"labeled","label":{"name":"t3"},"actor":{"login":"{{{who}}}"}}]"""
                     : "[]");
@@ -449,9 +465,9 @@ public class T3HubTests
         public void Dispose() => Parent.Dispose();
     }
 
-    private static async Task<Hub> HubAsync(MachineInfo? machine = null, DevEntry? entry = null, bool isPrivate = false, string? visibility = null)
+    private static async Task<Hub> HubAsync(MachineInfo? machine = null, DevEntry? entry = null, bool isPrivate = false, string? visibility = null, TimeProvider? time = null)
     {
-        var parent = new HubFactory();
+        var parent = new HubFactory { Time = time };
         var stub = new GitHubStub();
         var app = parent.WithWebHostBuilder(b => b.ConfigureServices(services =>
         {
@@ -710,6 +726,122 @@ public class T3HubTests
         // Once only.
         await worker.RunOnceAsync(CancellationToken.None);
         Assert.Single(hub.GitHub.Requests, r => r.Method == "POST" && r.Url.EndsWith("/comments", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_automatic_start_the_agent_never_picked_up_is_started_again_but_a_manual_one_stays_failed()
+    {
+        using var hub = await HubAsync();
+        hub.GitHub.IssuesJson = "[" + IssueJson(12, "me", "x", "t3") + "]";
+        hub.GitHub.Labelers[12] = "me";
+        await hub.Get<IssueSettingsStore>().SaveAsync(On());
+        var worker = hub.Get<IssueWorker>();
+        await worker.RunOnceAsync(CancellationToken.None);
+        var manual = await hub.Get<T3Starts>().StartAsync(new T3StartRequest
+        {
+            MachineId = "mac", RepoPath = "/dev/widget", RepoKey = "github.com/acme/widget", Prompt = "Try it.", Title = "Try", WorktreeBase = "origin/main", NewBranch = "t3/try",
+        }, "me");
+        Assert.True(manual.Ok, manual.Error);
+
+        // Neither is claimed before it expires.
+        await using (var db = await hub.Get<IDbContextFactory<DevDashDbContext>>().CreateDbContextAsync())
+        {
+            await db.AgentActions.ExecuteUpdateAsync(s => s.SetProperty(a => a.ExpiresAt, DateTimeOffset.UtcNow.AddMinutes(-1)));
+        }
+
+        await hub.Get<ActionQueue>().ExpireStaleAsync();
+
+        var row = Assert.Single(await hub.Get<T3Starts>().IssueThreadsAsync());
+        Assert.Equal((IssueThreadStatus.Pending, (int?)null, T3Settlement.RetryReason), (row.Status, row.ActionId, row.Reason));
+        Assert.All(await hub.Get<T3Starts>().RecentAsync(), t => Assert.Equal(T3StartStatus.Failed, t.Status)); // both attempts stay on record as failed
+
+        // The next pass starts the issue again; the manual start is not repeated.
+        await worker.RunOnceAsync(CancellationToken.None);
+        var again = Assert.Single(await ClaimAsync(hub.Agent));
+        Assert.Equal("#12 Issue 12", again.Action.Title);
+        Assert.Equal(IssueThreadStatus.Queued, Assert.Single(await hub.Get<T3Starts>().IssueThreadsAsync()).Status);
+    }
+
+    [Fact]
+    public async Task A_failed_lookup_of_who_added_the_label_is_asked_again_not_remembered()
+    {
+        using var hub = await HubAsync();
+        hub.GitHub.IssuesJson = "[" + IssueJson(12, "me", "x", "t3") + "]";
+        hub.GitHub.Labelers[12] = "me";
+        hub.GitHub.EventsStatus = HttpStatusCode.BadGateway;
+        await hub.Get<IssueSettingsStore>().SaveAsync(On());
+        var worker = hub.Get<IssueWorker>();
+
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Equal(IssueThreadStatus.NeedsManualStart, Assert.Single(await hub.Get<T3Starts>().IssueThreadsAsync()).Status);
+        Assert.Empty(await ClaimAsync(hub.Agent));
+
+        // GitHub answers again; the issue itself has not changed, and it is started now.
+        hub.GitHub.EventsStatus = HttpStatusCode.OK;
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Single(await ClaimAsync(hub.Agent));
+
+        // A lookup that worked is remembered while the issue is unchanged.
+        var reads = hub.GitHub.Requests.Count(r => r.Url.Contains("/events", StringComparison.Ordinal));
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Equal(reads, hub.GitHub.Requests.Count(r => r.Url.Contains("/events", StringComparison.Ordinal)));
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task Switching_write_back_on_only_writes_back_threads_started_since_and_a_comment_is_never_made_twice()
+    {
+        var clock = new FixedClock(DateTimeOffset.UtcNow);
+        using var hub = await HubAsync(time: clock);
+        hub.GitHub.IssuesJson = "[" + IssueJson(12, "me", "x", "t3") + "]";
+        hub.GitHub.Labelers[12] = "me";
+        hub.GitHub.Labelers[14] = "me";
+        var store = hub.Get<IssueSettingsStore>();
+        await store.SaveAsync(On());
+        var worker = hub.Get<IssueWorker>();
+
+        // #12 starts while write-back is off.
+        await worker.RunOnceAsync(CancellationToken.None);
+        (await ResultAsync(hub.Agent, Assert.Single(await ClaimAsync(hub.Agent)).Id, true, new T3StartedThread { ThreadId = ThreadId })).EnsureSuccessStatusCode();
+
+        // Then write-back is switched on: #12 is not commented on.
+        clock.Now += TimeSpan.FromMinutes(5);
+        var settings = On();
+        settings.CommentOnStart = true;
+        settings.SwapLabel = true;
+        await store.SaveAsync(settings);
+        Assert.Equal(clock.Now, (await store.GetAsync()).WriteBackSince);
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.DoesNotContain(hub.GitHub.Requests, r => r.Method != "GET");
+
+        // Saving again with it still on keeps the date.
+        clock.Now += TimeSpan.FromMinutes(5);
+        await store.SaveAsync(settings);
+        Assert.Equal(clock.Now - TimeSpan.FromMinutes(5), (await store.GetAsync()).WriteBackSince);
+
+        // #14 starts now. Its comment is made; then changing the label fails outright.
+        hub.GitHub.IssuesJson = "[" + IssueJson(12, "me", "x", "t3") + "," + IssueJson(14, "me", "y", "t3") + "]";
+        hub.GitHub.ETag = "\"v2\"";
+        await worker.RunOnceAsync(CancellationToken.None);
+        (await ResultAsync(hub.Agent, Assert.Single(await ClaimAsync(hub.Agent)).Id, true, new T3StartedThread { ThreadId = ThreadId })).EnsureSuccessStatusCode();
+        hub.GitHub.LabelsUnreachable = true;
+        await worker.RunOnceAsync(CancellationToken.None);
+
+        var comment = Assert.Single(hub.GitHub.Requests, r => r.Method == "POST" && r.Url.EndsWith("/comments", StringComparison.Ordinal));
+        Assert.EndsWith("/issues/14/comments", comment.Url);
+        Assert.Equal("commented", (await hub.Get<T3Starts>().IssueThreadsAsync()).Single(r => r.Number == 14).WriteBack);
+
+        // The comment was recorded before the label was touched, so it is not made again.
+        hub.GitHub.LabelsUnreachable = false;
+        await worker.RunOnceAsync(CancellationToken.None);
+        Assert.Single(hub.GitHub.Requests, r => r.Method == "POST" && r.Url.EndsWith("/comments", StringComparison.Ordinal));
+        Assert.Null((await hub.Get<T3Starts>().IssueThreadsAsync()).Single(r => r.Number == 12).WriteBack);
     }
 
     // ---- starting threads from the dashboard -------------------------------------------------------

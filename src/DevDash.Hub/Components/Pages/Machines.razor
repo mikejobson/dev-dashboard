@@ -8,6 +8,7 @@
 @inject ReleasePoller ReleaseChecks
 @inject ActionBoard Board
 @inject TombstoneStore Tombstones
+@inject DevDash.Hub.Backup.BackupService Backups
 @inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider Auth
 
 <PageTitle>Machines · DevDash</PageTitle>
@@ -439,6 +440,50 @@ else
     </details>
 }
 
+<h2 id="backups">Hub backups <span class="muted small">@_backups.Count</span></h2>
+<p class="muted small">
+    @(Backups.Options.Enabled ? "Once a day" : "Only when asked (daily backups are off)") the hub saves its database and the keys that decrypt its saved secrets into
+    <code>@Backups.Directory</code>, keeping the newest @Math.Clamp(Backups.Options.Keep, 1, 1000). They are on the same disk as the hub: download one now and then to keep a copy elsewhere.
+    Restoring is described in <code>docs/backup.md</code>.
+</p>
+@if (Backups.Status.LastError is { } backupError)
+{
+    <div class="banner danger">The last backup failed@(Backups.Status.LastAttemptAt is { } tried ? $" ({Fmt.Ago(tried, Now)})" : ""): @backupError</div>
+}
+<div class="toolbar">
+    <button type="button" disabled="@_backingUp" @onclick="BackupNowAsync">@(_backingUp ? "Backing up…" : "Back up now")</button>
+    @if (Backups.Status.LastSuccessAt is { } lastBackup)
+    {
+        <span class="muted small" title="@Fmt.Date(lastBackup)">Last backup @Fmt.Ago(lastBackup, Now)</span>
+    }
+    else
+    {
+        <span class="muted small">No backup yet.</span>
+    }
+    @if (_disk is { } disk)
+    {
+        <span class="muted small">Disk: @Fmt.Size(disk.FreeBytes) free of @Fmt.Size(disk.TotalBytes)</span>
+    }
+</div>
+@if (_backups.Count > 0)
+{
+    <div class="table-wrap">
+        <table class="stack">
+            <thead><tr><th>Backup</th><th>Size</th><th>Made</th></tr></thead>
+            <tbody>
+                @foreach (var file in _backups)
+                {
+                    <tr @key="file.Name">
+                        <td class="cell-main"><a href="backups/@file.Name" download="@file.Name" class="mono">@file.Name</a></td>
+                        <td data-label="Size" class="nowrap">@Fmt.Size(file.Bytes)</td>
+                        <td data-label="Made" class="cell-when nowrap sub" title="@Fmt.Date(file.CreatedAt)">@Fmt.Ago(file.CreatedAt, Now)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
 <h2>Agent API keys</h2>
 
 @if (_issued is not null)
@@ -538,6 +583,9 @@ else
     private IReadOnlyList<RemovedProjectView> _removed = [];
     private IssuedKey? _issued;
     private string _label = "";
+    private IReadOnlyList<DevDash.Hub.Backup.BackupFile> _backups = [];
+    private DevDash.Hub.Backup.DiskSpace? _disk;
+    private bool _backingUp;
 
     protected override async Task LoadAsync()
     {
@@ -552,6 +600,28 @@ else
         _removed = await Tombstones.ListAsync();
         _pendingUpdates = await Updates.PendingAsync();
         _updatable = Updates.Updatable().Where(m => !_pendingUpdates.ContainsKey(m.MachineId)).ToList();
+        _backups = Backups.List();
+        _disk = Backups.Disk();
+    }
+
+    private async Task BackupNowAsync()
+    {
+        if (_backingUp)
+        {
+            return;
+        }
+
+        _backingUp = true;
+        try
+        {
+            var user = (await Auth.GetAuthenticationStateAsync()).User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "someone";
+            await Backups.CreateAsync($"asked for by {user}");
+            await LoadAsync();
+        }
+        finally
+        {
+            _backingUp = false;
+        }
     }
 
     private async Task AskAsync(IReadOnlyList<MachineView> machines)

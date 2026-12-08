@@ -70,14 +70,22 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
     /// <summary>
     /// Runs one full poll. <paramref name="localRemoteKeys"/> are the <c>github.com/owner/repo</c> keys agents
     /// reported; <paramref name="previousLookups"/> what the last poll found for them, so a repository GitHub
-    /// does not have is not asked about again for <see cref="NotFoundFor"/>, and one left over by
-    /// <see cref="MaxLookupsPerPoll"/> keeps its last answer.
+    /// does not have (or will not show this token) is not asked about again for <see cref="NotFoundFor"/>, and one
+    /// left over by <see cref="MaxLookupsPerPoll"/> keeps its last answer.
+    /// <para>
+    /// A part of the poll that fails (one search, one organisation, one batch of lookups) does not empty that part:
+    /// what <paramref name="previous"/> had for it is carried forward and the part is named in
+    /// <see cref="GitHubSnapshot.Stale"/>. Otherwise one 502 would clear "CI failing" alerts (to raise them again
+    /// on the next poll), flip squash-merge detection and drop repos from the issue poll.
+    /// </para>
     /// </summary>
-    public async Task<GitHubSnapshot> PollAsync(IReadOnlyCollection<string> localRemoteKeys, CancellationToken ct, IReadOnlyDictionary<string, RemoteRepoLookup>? previousLookups = null)
+    public async Task<GitHubSnapshot> PollAsync(IReadOnlyCollection<string> localRemoteKeys, CancellationToken ct, IReadOnlyDictionary<string, RemoteRepoLookup>? previousLookups = null, GitHubSnapshot? previous = null)
     {
         var settings = options.CurrentValue;
         var warnings = new List<string>();
+        var stale = new List<string>();
         var now = time.GetUtcNow();
+        previousLookups ??= previous?.LocalRemotes;
 
         // Who am I, and which orgs am I in?
         var viewer = await QueryAsync("query { viewer { login organizations(first: 100) { nodes { login } } } }", null, warnings, ct);
@@ -109,6 +117,7 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
             ("is:open is:pr review-requested:@me archived:false sort:updated-desc", 1),
             ("is:open is:pr assignee:@me archived:false sort:updated-desc", 2),
         };
+        var prFailed = new bool[prSearches.Length];
         foreach (var (search, relation) in prSearches)
         {
             try
@@ -132,7 +141,14 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
             catch (GitHubQueryException ex)
             {
                 warnings.Add($"Pull request search \"{search}\": {ex.Message}");
+                prFailed[relation] = true;
             }
+        }
+
+        if (previous is not null && prFailed.Any(f => f))
+        {
+            CarryPullRequests(prs, previous.PullRequests, prFailed);
+            stale.Add("pull requests (" + string.Join(", ", new[] { "authored", "review requested", "assigned" }.Where((_, i) => prFailed[i])) + ")");
         }
 
         // My recently merged pull requests: what a squash merge leaves behind locally can be matched by commit.
@@ -152,6 +168,15 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
         catch (GitHubQueryException ex)
         {
             warnings.Add($"Merged pull request search: {ex.Message}");
+            if (previous is not null)
+            {
+                foreach (var old in previous.MergedPullRequests)
+                {
+                    merged.TryAdd(old.Url, old);
+                }
+
+                stale.Add("merged pull requests");
+            }
         }
 
         // Issues: assigned to me, and recent mentions.
@@ -162,6 +187,7 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
             ("is:open is:issue assignee:@me archived:false sort:updated-desc", false),
             ($"is:open is:issue mentions:@me updated:>={since} archived:false sort:updated-desc", true),
         };
+        var issueFailed = new bool[2];
         foreach (var (search, mentioned) in issueSearches)
         {
             try
@@ -184,7 +210,27 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
             catch (GitHubQueryException ex)
             {
                 warnings.Add($"Issue search \"{search}\": {ex.Message}");
+                issueFailed[mentioned ? 1 : 0] = true;
             }
+        }
+
+        if (previous is not null && issueFailed.Any(f => f))
+        {
+            foreach (var old in previous.Issues)
+            {
+                var keepAssigned = issueFailed[0] && old.Assigned;
+                var keepMentioned = issueFailed[1] && old.Mentioned;
+                if (issues.TryGetValue(old.Url, out var current))
+                {
+                    issues[old.Url] = current with { Assigned = current.Assigned || keepAssigned, Mentioned = current.Mentioned || keepMentioned };
+                }
+                else if (keepAssigned || keepMentioned)
+                {
+                    issues[old.Url] = old with { Assigned = keepAssigned, Mentioned = keepMentioned };
+                }
+            }
+
+            stale.Add("issues (" + string.Join(", ", new[] { "assigned", "mentions" }.Where((_, i) => issueFailed[i])) + ")");
         }
 
         // Recently pushed repos: mine, then each org. One request per org so a failure stays contained.
@@ -201,6 +247,7 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
             }
         }
 
+        var failedOwners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
             var mine = await QueryAsync(
@@ -213,6 +260,7 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
         catch (GitHubQueryException ex)
         {
             warnings.Add($"Your repositories: {ex.Message}");
+            failedOwners.Add(login);
         }
 
         foreach (var org in orgs)
@@ -228,11 +276,26 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
                 {
                     AddRepos(Nodes(orgNode, "repositories"), recentOnly: true);
                 }
+                else
+                {
+                    failedOwners.Add(org);
+                }
             }
             catch (GitHubQueryException ex)
             {
                 warnings.Add($"{org}: {ex.Message}");
+                failedOwners.Add(org);
             }
+        }
+
+        if (previous is not null && failedOwners.Count > 0)
+        {
+            foreach (var old in previous.RecentRepos.Where(r => failedOwners.Contains(OwnerOf(r)) && r.PushedAt >= cutoff))
+            {
+                repos.TryAdd(old.Key, old);
+            }
+
+            stale.Add("repositories of " + string.Join(", ", failedOwners.Order(StringComparer.OrdinalIgnoreCase)));
         }
 
         var recent = repos.Values.OrderByDescending(r => r.PushedAt).ToList();
@@ -271,6 +334,17 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
             warnings.Add($"{deferred.Count} more local remotes were not looked up in this poll (at most {MaxLookupsPerPoll} a poll); later polls get to them.");
         }
 
+        var lookupsStale = false;
+        var lastAnswer = ordered.ToDictionary(c => c.Key, c => c.Before, StringComparer.OrdinalIgnoreCase);
+        void KeepBefore(string key)
+        {
+            if (lastAnswer.GetValueOrDefault(key) is { } last)
+            {
+                lookups[key] = last;
+                lookupsStale = true;
+            }
+        }
+
         foreach (var batch in toQuery.Chunk(LookupBatchSize))
         {
             var query = new StringBuilder("query {\n");
@@ -285,9 +359,11 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
             try
             {
                 var result = await SendAsync(query.ToString(), null, ct);
+                // GitHub can report more than one error for an alias: the first one decides.
                 var failed = result.Errors
                     .Where(e => e.Path.Count > 0)
-                    .ToDictionary(e => e.Path[0], e => e.Type, StringComparer.Ordinal);
+                    .GroupBy(e => e.Path[0], StringComparer.Ordinal)
+                    .ToDictionary(g => g.Key, g => g.First().Type, StringComparer.Ordinal);
 
                 for (var i = 0; i < batch.Length; i++)
                 {
@@ -302,17 +378,33 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
                     {
                         lookups[batch[i].Key] = new RemoteRepoLookup { Key = batch[i].Key, Found = false, CheckedAt = now };
                     }
+                    else if (type == "FORBIDDEN")
+                    {
+                        // SSO not authorised for this token, say: asked again after NotFoundFor, warned about once each time.
+                        lookups[batch[i].Key] = new RemoteRepoLookup { Key = batch[i].Key, Found = false, Forbidden = true, CheckedAt = now };
+                        warnings.Add($"{batch[i].Owner}/{batch[i].Name}: GitHub will not show it to this token (FORBIDDEN); asked again in {NotFoundFor.TotalHours:0} hours.");
+                    }
                     else
                     {
-                        // Forbidden (e.g. SSO not authorised for this token): unknown, so say nothing.
-                        warnings.Add($"{batch[i].Owner}/{batch[i].Name}: could not be checked ({failed.GetValueOrDefault(alias) ?? "no data"}).");
+                        // A rate limit or no data: unknown, so the last answer stands.
+                        warnings.Add($"{batch[i].Owner}/{batch[i].Name}: could not be checked ({type ?? "no data"}).");
+                        KeepBefore(batch[i].Key);
                     }
                 }
             }
             catch (GitHubQueryException ex)
             {
                 warnings.Add($"Repository lookup: {ex.Message}");
+                foreach (var item in batch)
+                {
+                    KeepBefore(item.Key);
+                }
             }
+        }
+
+        if (lookupsStale)
+        {
+            stale.Add("repository lookups");
         }
 
         return new GitHubSnapshot
@@ -326,7 +418,38 @@ public sealed partial class GitHubClient(HttpClient http, IGitHubTokenProvider t
             RecentRepos = recent,
             LocalRemotes = lookups,
             Warnings = warnings.Distinct(StringComparer.Ordinal).ToList(),
+            Stale = stale,
         };
+    }
+
+    private static string OwnerOf(GitHubRepo repo) => repo.NameWithOwner.Split('/')[0];
+
+    /// <summary>
+    /// Puts back the previous poll's pull requests for the searches that failed (<paramref name="failed"/>, by
+    /// relation: authored, review requested, assigned). A pull request the searches that worked no longer find
+    /// keeps only the relations whose search failed.
+    /// </summary>
+    private static void CarryPullRequests(Dictionary<string, PullRequestInfo> prs, IEnumerable<PullRequestInfo> previous, bool[] failed)
+    {
+        foreach (var old in previous)
+        {
+            var authored = failed[0] && old.Authored;
+            var review = failed[1] && old.ReviewRequested;
+            var assigned = failed[2] && old.Assigned;
+            if (prs.TryGetValue(old.Url, out var current))
+            {
+                prs[old.Url] = current with
+                {
+                    Authored = current.Authored || authored,
+                    ReviewRequested = current.ReviewRequested || review,
+                    Assigned = current.Assigned || assigned,
+                };
+            }
+            else if (authored || review || assigned)
+            {
+                prs[old.Url] = old with { Authored = authored, ReviewRequested = review, Assigned = assigned };
+            }
+        }
     }
 
     // ---- parsing -------------------------------------------------------------------------------

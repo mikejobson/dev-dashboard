@@ -86,6 +86,49 @@ public sealed class SafetyScanTests : IDisposable
         Assert.True(safety.ReclaimableBytes > 0);
     }
 
+    /// <summary>
+    /// Why the scan keeps <c>--ignored=traditional</c> rather than <c>--ignored=matching</c>. Traditional folds a
+    /// folder whose whole content is ignored into one "folder/" line, whatever the pattern; matching names the
+    /// files the patterns hit. Both leave a folder that a folder pattern ignores (node_modules/, dist/) as one
+    /// line. So the two differ only for a folder of files ignored one by one (a folder of logs, a .env in a
+    /// subfolder): traditional says "state/", matching says "state/app.log". The scan already looks inside such
+    /// a folder, and anything in it that is not build output keeps the whole folder on the list, so the verdict
+    /// is the same. Matching would name files more exactly, but it also lists every hit of a file pattern one
+    /// by one (*.log, *.pyc across a tree), which is what traditional keeps short, and a folder holding only
+    /// build output could no longer be recognised by its single line. Same verdicts, fewer lines: traditional.
+    /// </summary>
+    [Fact]
+    public async Task Ignored_traditional_and_matching_lead_to_the_same_files_worth_keeping()
+    {
+        Directory.CreateDirectory(Path.Combine(Widget, "state"));
+        File.WriteAllText(Path.Combine(Widget, "state", "app.log"), "data"); // only ignored files: folded by traditional
+        Directory.CreateDirectory(Path.Combine(Widget, "config"));
+        File.WriteAllText(Path.Combine(Widget, "config", ".env"), "TOKEN=x");
+        Directory.CreateDirectory(Path.Combine(Widget, "node_modules", "left-pad"));
+        File.WriteAllText(Path.Combine(Widget, "node_modules", "left-pad", "index.js"), "1");
+        Directory.CreateDirectory(Path.Combine(Widget, "dist"));
+        File.WriteAllText(Path.Combine(Widget, "dist", "bundle.js"), "built");
+
+        List<string> Ignored(string mode) => Git(Widget, "status", "--porcelain=v2", $"--ignored={mode}", "--untracked-files=normal")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => l.StartsWith("! ", StringComparison.Ordinal)).Select(l => l[2..]).ToList();
+
+        var traditional = Ignored("traditional");
+        var matching = Ignored("matching");
+        Assert.Equal(["config/", "dist/", "node_modules/", "state/"], traditional.Order(StringComparer.Ordinal));
+        Assert.Equal(["config/.env", "dist/", "node_modules/", "state/app.log"], matching.Order(StringComparer.Ordinal));
+
+        // Build output drops out of both; the data stays in both, as the folder or as the file.
+        Assert.Equal(["config/", "state/"], SafetyCollector.IgnoredWorthKeeping(Widget, traditional));
+        Assert.Equal(["config/.env", "state/app.log"], SafetyCollector.IgnoredWorthKeeping(Widget, matching));
+
+        // What the scan uses, and the verdict it leads to: not safe to remove. (An ignored .env is reported as an
+        // ignored file worth keeping; the secret-file list is for ones no ignore rule covers.)
+        Assert.Contains("--ignored=traditional", RepoScanner.StatusArgs);
+        var entry = await ScanWidgetAsync(fetch: false);
+        Assert.Equal(["config/", "state/"], entry.Git!.Safety!.IgnoredFiles);
+        Assert.NotEqual(SafetyVerdict.Safe, Assess(entry).Verdict);
+    }
+
     [Fact]
     public async Task Unpushed_commits_are_counted_per_branch_with_the_date_of_the_oldest()
     {

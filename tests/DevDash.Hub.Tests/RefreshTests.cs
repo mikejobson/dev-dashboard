@@ -376,6 +376,7 @@ public class RefreshTests
         var agent = await AddMachineAsync(factory, actions: true);
         var queue = Queue(factory);
         Assert.True((await queue.QueueAsync("mac", AgentAction.DeleteBranches("/dev/widget", ["old-fix"]), "me@example.com")).Ok);
+        Assert.Equal(AgentActionKind.DeleteBranches, Assert.Single(await queue.ClaimAsync("mac")).Action.Kind); // a claim of its own
 
         for (var i = 0; i < ActionQueue.KeepRefreshes + 5; i++)
         {

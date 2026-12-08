@@ -202,6 +202,12 @@ public sealed class AgentActionEntity
     /// <summary>Git's output or the reason it did not run, truncated.</summary>
     public string? Output { get; set; }
 
+    /// <summary>
+    /// When the hub stopped waiting for the result of this claimed action and recorded it as failed. Null otherwise.
+    /// While it is set, a result the agent reports late is still accepted and replaces the failure (0.8.5).
+    /// </summary>
+    public DateTimeOffset? LeaseExpiredAt { get; set; }
+
     public bool IsPending => Status is AgentActionStatus.Queued or AgentActionStatus.Claimed;
 }
 

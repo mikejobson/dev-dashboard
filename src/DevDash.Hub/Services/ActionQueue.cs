@@ -397,10 +397,7 @@ public sealed class ActionQueue(
             .Where(a => a.ExpiresAt > now)
             .ToList();
 
-        // A long action (a clone, an archive) is the last one handed out in a claim: the agent runs a claim's actions
-        // one after another, and anything claimed behind an hour-long archive would outrun its lease while it waited.
-        var cut = queued.FindIndex(a => AgentActions.IsLongRunning(a.Kind));
-        queued = queued.Take(Math.Min(MaxPerClaim, cut < 0 ? int.MaxValue : cut + 1)).ToList();
+        queued = OneClaim(queued);
 
         var claimed = new List<PendingAgentAction>();
         foreach (var row in queued)
@@ -427,6 +424,12 @@ public sealed class ActionQueue(
 
         if (claimed.Count > 0)
         {
+            // The agent is working through this machine's queue one action at a time: what waits behind is not
+            // "unclaimed by an absent agent", so it gets a fresh expiry from now, as if it had just been queued.
+            var expires = now.AddMinutes(Math.Max(1, Options.ExpiryMinutes));
+            await db.AgentActions
+                .Where(a => a.MachineId == machine.MachineId && a.Status == AgentActionStatus.Queued)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.ExpiresAt, expires), ct);
             logger.LogInformation("Agent for {Machine} claimed {Count} action(s): {Ids}", machine.MachineId, claimed.Count, string.Join(", ", claimed.Select(c => c.Id)));
             notifier.Notify(DashboardChange.Actions);
         }
@@ -434,7 +437,31 @@ public sealed class ActionQueue(
         return claimed;
     }
 
-    /// <summary>Records the result an agent reports for an action it claimed. False when the action is not that machine's, or not awaiting a result.</summary>
+    /// <summary>
+    /// What one claim hands out, from the machine's queued rows in queue order. The agent runs a claim's actions one
+    /// after another and the lease of each starts at the claim, so a claim holds one action that does something
+    /// (a fetch, a removal, a clone): the next is handed out when the agent asks again, straight after reporting,
+    /// and its lease starts then. Refreshes only ask for a rescan, so they go together, up to
+    /// <see cref="MaxPerClaim"/>, in a claim of their own when the oldest queued row is a refresh.
+    /// </summary>
+    public static List<AgentActionEntity> OneClaim(IReadOnlyList<AgentActionEntity> queued)
+    {
+        if (queued.Count == 0)
+        {
+            return [];
+        }
+
+        return queued[0].Kind == AgentActionKind.Refresh
+            ? queued.Where(a => a.Kind == AgentActionKind.Refresh).Take(MaxPerClaim).ToList()
+            : [queued[0]];
+    }
+
+    /// <summary>
+    /// Records the result an agent reports for an action it claimed. False when the action is not that machine's, or
+    /// not awaiting a result. A result for an action the hub had given up waiting for (its lease ran out) is still
+    /// taken, once, and replaces the "never reported" failure: the agent keeps a result it could not deliver and
+    /// sends it again, and what it says happened is better than a guess.
+    /// </summary>
     public async Task<bool> CompleteAsync(string machineId, string actionId, ActionResultRequest result, CancellationToken ct = default)
     {
         if (!int.TryParse(actionId, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var id))
@@ -448,13 +475,17 @@ public sealed class ActionQueue(
         var output = AgentActions.Truncate(result.Output);
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var late = await db.AgentActions.AsNoTracking()
+            .AnyAsync(a => a.Id == id && a.MachineId == owner && a.Status == AgentActionStatus.Failed && a.LeaseExpiredAt != null, ct);
         var updated = await db.AgentActions
-            .Where(a => a.Id == id && a.MachineId == owner && a.Status == AgentActionStatus.Claimed)
+            .Where(a => a.Id == id && a.MachineId == owner
+                && (a.Status == AgentActionStatus.Claimed || (a.Status == AgentActionStatus.Failed && a.LeaseExpiredAt != null)))
             .ExecuteUpdateAsync(s => s
                 .SetProperty(a => a.Status, status)
                 .SetProperty(a => a.CompletedAt, now)
                 .SetProperty(a => a.ExitCode, result.ExitCode)
-                .SetProperty(a => a.Output, output), ct);
+                .SetProperty(a => a.Output, output)
+                .SetProperty(a => a.LeaseExpiredAt, (DateTimeOffset?)null), ct);
         if (updated != 1)
         {
             return false;
@@ -462,7 +493,7 @@ public sealed class ActionQueue(
 
         await SettleTombstonesAsync(db, id, result, now, ct);
         await T3.T3Settlement.SettleAsync(db, id, result.Succeeded, result.Thread, output, now, ct);
-        logger.LogInformation("Action {Id} on {Machine} {Status} (exit {Exit})", id, owner, status, result.ExitCode);
+        logger.LogInformation("Action {Id} on {Machine} {Status} (exit {Exit}){Late}", id, owner, status, result.ExitCode, late ? ", reported after its lease ran out" : "");
         notifier.Notify(DashboardChange.Actions);
         return true;
     }
@@ -471,7 +502,8 @@ public sealed class ActionQueue(
     public async Task<int> ExpireStaleAsync(CancellationToken ct = default)
     {
         var now = time.GetUtcNow();
-        var failed = new List<int>();
+        var expired = new List<int>();
+        var leaseFailed = new List<int>();
         TimeSpan LeaseOf(AgentActionKind kind) => TimeSpan.FromMinutes(Math.Max(1, kind switch
         {
             AgentActionKind.UpdateAgent => UpdateOptions.LeaseMinutes,
@@ -490,7 +522,7 @@ public sealed class ActionQueue(
         {
             if (row.Status == AgentActionStatus.Queued && row.ExpiresAt <= now)
             {
-                failed.Add(row.Id);
+                expired.Add(row.Id);
                 changed += await db.AgentActions
                     .Where(a => a.Id == row.Id && a.Status == AgentActionStatus.Queued)
                     .ExecuteUpdateAsync(s => s
@@ -500,22 +532,32 @@ public sealed class ActionQueue(
             }
             else if (row.Status == AgentActionStatus.Claimed && row.ClaimedAt + LeaseOf(row.Kind) <= now)
             {
-                failed.Add(row.Id);
+                leaseFailed.Add(row.Id);
                 changed += await db.AgentActions
                     .Where(a => a.Id == row.Id && a.Status == AgentActionStatus.Claimed)
                     .ExecuteUpdateAsync(s => s
                         .SetProperty(a => a.Status, AgentActionStatus.Failed)
                         .SetProperty(a => a.CompletedAt, now)
-                        .SetProperty(a => a.Output, "The agent took this action but never reported a result. It may or may not have run; it will not be retried."), ct);
+                        .SetProperty(a => a.LeaseExpiredAt, now)
+                        .SetProperty(a => a.Output, LeaseExpiredOutput), ct);
             }
         }
 
-        // A removal that expired, or whose result never came, leaves no tombstone: nothing says it happened.
-        if (failed.Count > 0)
+        // A removal that expired unclaimed never ran: it leaves no tombstone. One whose result has not come keeps
+        // its tombstone, unconfirmed, because it may well have run: a late result settles it, and so does the
+        // machine's next scan not finding the folder (below).
+        if (expired.Count > 0)
         {
-            await db.RemovedProjects.Where(r => failed.Contains(r.ActionId) && r.RemovedAt == null).ExecuteDeleteAsync(ct);
-            await T3.T3Settlement.FailAsync(db, failed, "The agent did not start the thread in time, or never said whether it had.", now, ct);
+            await db.RemovedProjects.Where(r => expired.Contains(r.ActionId) && r.RemovedAt == null).ExecuteDeleteAsync(ct);
+            await T3.T3Settlement.FailAsync(db, expired, "The agent did not pick up the request in time, so no thread was started.", now, ct);
         }
+
+        if (leaseFailed.Count > 0)
+        {
+            await T3.T3Settlement.FailAsync(db, leaseFailed, "The agent did not say in time whether it started the thread.", now, ct);
+        }
+
+        changed += await ConfirmUnreportedRemovalsAsync(db, now, ct);
 
         if (changed > 0)
         {
@@ -523,6 +565,52 @@ public sealed class ActionQueue(
         }
 
         return changed;
+    }
+
+    /// <summary>What a claimed action that outran its lease says until (unless) its result arrives.</summary>
+    public const string LeaseExpiredOutput =
+        "The agent took this action but never reported a result in time. It may or may not have run; it will not be retried. If the agent reports later, its result replaces this.";
+
+    /// <summary>
+    /// A removal or archive whose result never arrived, on a machine that has scanned since and no longer reports the
+    /// folder: it was moved to the trash, so its tombstone is confirmed and the project can be cloned back. One whose
+    /// folder is still there stays unconfirmed (the agent may still be running it, or report late); the daily
+    /// maintenance drops it after a day.
+    /// </summary>
+    private async Task<int> ConfirmUnreportedRemovalsAsync(DevDashDbContext db, DateTimeOffset now, CancellationToken ct)
+    {
+        var waiting = await db.RemovedProjects.Where(r => r.RemovedAt == null).ToListAsync(ct);
+        if (waiting.Count == 0)
+        {
+            return 0;
+        }
+
+        var ids = waiting.Select(r => r.ActionId).ToList();
+        var gaveUp = (await db.AgentActions.AsNoTracking()
+                .Where(a => ids.Contains(a.Id) && a.Status == AgentActionStatus.Failed && a.LeaseExpiredAt != null)
+                .Select(a => new { a.Id, a.LeaseExpiredAt })
+                .ToListAsync(ct))
+            .ToDictionary(a => a.Id, a => a.LeaseExpiredAt!.Value);
+        var confirmed = 0;
+        foreach (var row in waiting)
+        {
+            if (gaveUp.TryGetValue(row.ActionId, out var since)
+                && snapshots.Get(row.MachineId) is { } machine
+                && machine.LastSeenAt > since
+                && !RepoIdentity.Flatten(machine.Snapshot.Entries).Any(e => e.Path == row.Path))
+            {
+                row.RemovedAt = machine.LastSeenAt;
+                confirmed++;
+            }
+        }
+
+        if (confirmed > 0)
+        {
+            await db.SaveChangesAsync(ct);
+            logger.LogInformation("Confirmed {Count} removal(s) whose result never arrived: their folders are gone", confirmed);
+        }
+
+        return confirmed;
     }
 
     /// <summary>The audit trail, newest first: every action, refreshes included.</summary>
@@ -789,13 +877,13 @@ public sealed class ActionExpiryService(ActionQueue queue, ILogger<ActionExpiryS
                 {
                     await queue.ExpireStaleAsync(stoppingToken);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
                 {
                     logger.LogWarning(ex, "Could not expire stale agent actions");
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
             // shutting down
         }

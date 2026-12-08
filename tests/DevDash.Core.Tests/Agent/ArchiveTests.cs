@@ -520,15 +520,10 @@ public sealed class ArchiveTests : IDisposable
         { ["up|link|..", "f|file|"] },
     };
 
-    [Theory]
+    [UnixTheory("unpacking symbolic links from a tar needs developer mode")]
     [MemberData(nameof(HostileTars))]
     public async Task A_restore_refuses_links_that_lead_out_and_writes_nothing_outside(string[] entries)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         var home = Path.Combine(_root, "home");
         Directory.CreateDirectory(home);
         var archivePath = Path.Combine(_archive, "widget-20260101-000000.tar.gz");
@@ -581,14 +576,9 @@ public sealed class ArchiveTests : IDisposable
     [Fact]
     public void A_folder_on_the_way_that_is_a_link_stops_a_link_being_made()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         var restore = Path.Combine(_root, "restore");
         Directory.CreateDirectory(Path.Combine(restore, "real"));
-        Directory.CreateSymbolicLink(Path.Combine(restore, "sneaky"), _root);
+        TestLinks.Directory(Path.Combine(restore, "sneaky"), _root); // a junction on Windows
         ProjectArchive.RefuseLinkedParents(restore, Path.Combine(restore, "real", "link"));
         ProjectArchive.RefuseLinkedParents(restore, Path.Combine(restore, "link"));
         Assert.Throws<InvalidDataException>(() => ProjectArchive.RefuseLinkedParents(restore, Path.Combine(restore, "sneaky", "link")));

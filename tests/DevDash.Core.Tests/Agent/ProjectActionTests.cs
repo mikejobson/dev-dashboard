@@ -388,21 +388,16 @@ public sealed class ProjectActionTests : IDisposable
     [Fact]
     public async Task A_link_into_the_scan_root_cannot_stand_in_for_a_folder_outside_it()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return; // creating a symbolic link needs a privilege the CI runner does not have
-        }
-
         var outside = Path.Combine(_root, "elsewhere");
         Git(_root, "clone", "-q", _origin, "elsewhere");
         var link = Path.Combine(_dev, "linked");
-        Directory.CreateSymbolicLink(link, outside);
+        TestLinks.Directory(link, outside); // a junction on Windows
 
         AssertRefused(await Run(AgentAction.RemoveProject(link, "0123456789abcdef01234567")), "outside this agent's scan roots");
 
         // A link to a repository that is inside the root is still a link, not a folder to move.
         var inside = Path.Combine(_dev, "alias");
-        Directory.CreateSymbolicLink(inside, Widget);
+        TestLinks.Directory(inside, Widget);
         AssertRefused(await Run(AgentAction.RemoveProject(inside, (await AssessAsync(Widget)).Fingerprint)), "is a link to a folder");
 
         Assert.True(Directory.Exists(outside));
@@ -697,14 +692,9 @@ public sealed class ProjectActionTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_root, "elsewhere")));
     }
 
-    [Fact]
+    [UnixFact("also needs a dangling file symbolic link, which needs developer mode")]
     public async Task A_clone_cannot_escape_through_a_linked_folder()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return; // creating a symbolic link needs a privilege the CI runner does not have
-        }
-
         Assert.True((await Run(await RemovalOf(Widget))).Succeeded);
         var outside = Directory.CreateDirectory(Path.Combine(_root, "outside")).FullName;
         Directory.CreateSymbolicLink(Path.Combine(_dev, "widget.worktrees"), outside);
@@ -848,14 +838,9 @@ public sealed class ProjectActionTests : IDisposable
         Assert.True(Directory.Exists(outside));
     }
 
-    [Fact]
+    [UnixFact("also needs file symbolic links, which need developer mode")]
     public async Task Links_are_never_followed_out_of_the_repository()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return; // creating a symbolic link needs a privilege the CI runner does not have
-        }
-
         var outside = Directory.CreateDirectory(Path.Combine(_root, "precious")).FullName;
         File.WriteAllText(Path.Combine(outside, "keep.txt"), "not build output");
 

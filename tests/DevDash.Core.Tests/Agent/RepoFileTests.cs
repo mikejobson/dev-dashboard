@@ -33,8 +33,6 @@ public sealed class RepoFileTests : IDisposable
         }
     }
 
-    private static bool CanLink => !OperatingSystem.IsWindows(); // symbolic links need developer mode there
-
     [Fact]
     public void Reads_a_plain_file_inside_the_repo_up_to_the_cap()
     {
@@ -49,14 +47,9 @@ public sealed class RepoFileTests : IDisposable
         Assert.Null(RepoFile.ReadText(_repo, Path.Combine(_repo, "..", "home", ".ssh", "id_ed25519"), 1024));
     }
 
-    [Fact]
+    [UnixFact("file symbolic links need developer mode")]
     public void A_readme_that_links_to_a_secret_is_not_read()
     {
-        if (!CanLink)
-        {
-            return;
-        }
-
         File.CreateSymbolicLink(Path.Combine(_repo, "README.md"), _secret);
         Directory.CreateDirectory(Path.Combine(_repo, "app"));
         File.CreateSymbolicLink(Path.Combine(_repo, "app", "package.json"), _secret);
@@ -73,25 +66,15 @@ public sealed class RepoFileTests : IDisposable
     [Fact]
     public void A_file_reached_through_a_linked_folder_is_not_read()
     {
-        if (!CanLink)
-        {
-            return;
-        }
-
-        Directory.CreateSymbolicLink(Path.Combine(_repo, "src"), Path.GetDirectoryName(_secret)!);
+        TestLinks.Directory(Path.Combine(_repo, "src"), Path.GetDirectoryName(_secret)!); // a junction on Windows
 
         Assert.False(RepoFile.IsSafe(_repo, Path.Combine(_repo, "src", "id_ed25519")));
         Assert.Null(RepoFile.ReadText(_repo, Path.Combine(_repo, "src", "id_ed25519"), 1024));
     }
 
-    [Fact]
+    [UnixFact("no FIFOs in the file system")]
     public async Task A_fifo_named_like_a_readme_does_not_block_the_scan()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return; // no FIFOs in the file system
-        }
-
         foreach (var name in (string[])["README.md", "package.json", ".nvmrc"])
         {
             using var mkfifo = Process.Start(new ProcessStartInfo("mkfifo") { ArgumentList = { Path.Combine(_repo, name) } })!;

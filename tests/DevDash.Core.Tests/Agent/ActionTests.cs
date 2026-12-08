@@ -173,17 +173,12 @@ public sealed class ActionTests : IDisposable
     [Fact]
     public async Task Refuses_a_link_inside_the_roots_that_points_outside_them()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return; // creating symlinks needs a privilege there
-        }
-
         var outside = Path.Combine(_root, "elsewhere", "widget");
         Directory.CreateDirectory(Path.GetDirectoryName(outside)!);
         Git(_root, "clone", "-q", _origin, outside);
         Git(outside, "branch", "merged");
         var link = Path.Combine(_dev, "linked");
-        Directory.CreateSymbolicLink(link, outside);
+        TestLinks.Directory(link, outside); // a junction on Windows
 
         var outcome = await Run(AgentAction.DeleteBranches(link, ["merged"]));
 

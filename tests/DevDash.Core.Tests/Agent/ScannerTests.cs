@@ -779,14 +779,10 @@ public sealed class ScannerTests : IDisposable
         Assert.True((await git.FetchAsync(Widget, TimeSpan.FromSeconds(30))).Ok); // and with nothing of the sort, it fetches
     }
 
-    [Fact]
+    [UnixFact("hooks need the executable bit")]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public async Task The_repos_hooks_never_run_when_the_agent_fetches()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return; // hooks need the executable bit
-        }
-
         // Something new on the remote, so the fetch updates a ref and git would run reference-transaction.
         var seed = Path.Combine(_root, "seed");
         File.WriteAllText(Path.Combine(seed, "new.txt"), "new");

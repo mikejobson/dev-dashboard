@@ -552,14 +552,10 @@ public sealed class T3Tests : IDisposable
     }
 
     /// <summary>The real process runner, against a shell script standing in for t3: arguments as a list, the prompt on stdin, exit codes.</summary>
-    [Fact]
+    [UnixFact("the stand-in is a POSIX shell script")]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     public async Task The_real_runner_hands_the_prompt_to_the_CLI_on_stdin()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return; // the stand-in is a POSIX shell script
-        }
-
         var repo = Widget();
         var record = Path.Combine(_root, "record");
         Directory.CreateDirectory(record);

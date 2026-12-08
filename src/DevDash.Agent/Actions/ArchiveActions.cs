@@ -125,7 +125,7 @@ public sealed class ArchiveActions(
         var notes = new List<string>();
         if (remotes.Count > 0)
         {
-            var fetch = await git.ExecuteAsync(path, [.. Prefix, "fetch", "--all", "--prune", "--quiet"], Network, ct).ConfigureAwait(false);
+            var fetch = await git.ExecuteAsync(path, [.. Prefix, "fetch", "--all", "--prune", "--quiet"], Network, ct, write: true).ConfigureAwait(false);
             fetched = fetch.Ok;
             if (!fetch.Ok)
             {

@@ -1,12 +1,16 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Extensions.Logging;
 
 namespace DevDash.Agent.Git;
 
-public sealed record GitResult(int ExitCode, string StdOut, string StdErr, bool TimedOut)
+/// <param name="OutputAbandoned">Git exited, but something it started (a credential helper daemon, an ssh
+/// connection kept open) still held its output, so reading it was given up: the output is not all there.</param>
+public sealed record GitResult(int ExitCode, string StdOut, string StdErr, bool TimedOut, bool OutputAbandoned = false)
 {
-    public bool Ok => ExitCode == 0 && !TimedOut;
+    public bool Ok => ExitCode == 0 && !TimedOut && !OutputAbandoned;
 }
 
 /// <summary>
@@ -46,14 +50,31 @@ public sealed class GitRunner
     ];
 
     private readonly string _gitPath;
+    private readonly ILogger? _logger;
 
     /// <summary>The keys each config file sets, by file, with its last write and length: read again only when it changes.</summary>
     private readonly ConcurrentDictionary<string, (DateTime Written, long Length, IReadOnlyList<string> Keys)> _configKeys = new(StringComparer.Ordinal);
 
-    public GitRunner(string gitPath = "git")
+    public GitRunner(string gitPath = "git", ILogger? logger = null)
     {
         _gitPath = gitPath;
+        _logger = logger;
     }
+
+    /// <summary>
+    /// How long to keep reading a command's output after it has exited. A program it started that lives on
+    /// (a credential helper daemon, an ssh <c>ControlPersist</c> master) may hold the pipe open for minutes.
+    /// </summary>
+    internal TimeSpan DrainTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// How long a command that writes (<c>write: true</c>) may go on finishing when the agent is asked to stop.
+    /// Under the 20 seconds launchd waits before it kills a job, and the host's 30-second shutdown timeout.
+    /// </summary>
+    internal TimeSpan StopGrace { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>On macOS and Linux, how long a write that must be stopped has after <c>SIGTERM</c> (git then removes its lock files) before it is killed.</summary>
+    internal TimeSpan TerminateGrace { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Runs a read-only git command in <paramref name="workingDirectory"/>.</summary>
     public Task<GitResult> RunAsync(string workingDirectory, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct = default)
@@ -134,14 +155,18 @@ public sealed class GitRunner
     /// </summary>
     /// <param name="runHooks">Leave the repository's hooks on: only for a push the user asked for, whose
     /// <c>pre-push</c> hook (Git LFS uploading its objects, say) has to run for the push to be right.</param>
-    internal async Task<GitResult> ExecuteAsync(string workingDirectory, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct, bool runHooks = false)
+    /// <param name="write">The command changes the repository or its working tree. Git is then not cut off
+    /// part-way when the agent is asked to stop: it gets <see cref="StopGrace"/> to finish first. If it still has
+    /// to be stopped (that, or its timeout), it is asked to stop (<c>SIGTERM</c>, so git removes its lock files)
+    /// before it is killed, and a lock file left behind is named in the result.</param>
+    internal async Task<GitResult> ExecuteAsync(string workingDirectory, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct, bool runHooks = false, bool write = false)
     {
         if (await RefusalAsync(workingDirectory, Command(args), timeout, ct).ConfigureAwait(false) is { } refusal)
         {
             return new GitResult(-1, "", refusal, false);
         }
 
-        return await StartAsync(workingDirectory, [.. runHooks ? Hardening[2..] : Hardening, .. args], timeout, ct).ConfigureAwait(false);
+        return await StartAsync(workingDirectory, [.. runHooks ? Hardening[2..] : Hardening, .. args], timeout, ct, write).ConfigureAwait(false);
     }
 
     /// <summary>The git command in an argument list: the first argument that is not a global option (or a <c>-c</c> value).</summary>
@@ -313,7 +338,7 @@ public sealed class GitRunner
     }
 
     /// <summary>Starts git with exactly these arguments.</summary>
-    private async Task<GitResult> StartAsync(string workingDirectory, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
+    private async Task<GitResult> StartAsync(string workingDirectory, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct, bool write = false)
     {
         var psi = new ProcessStartInfo
         {
@@ -354,30 +379,148 @@ public sealed class GitRunner
         }
 
         process.StandardInput.Close();
-        var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
-        var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        using var drain = new CancellationTokenSource();
+        var stdout = process.StandardOutput.ReadToEndAsync(drain.Token);
+        var stderr = process.StandardError.ReadToEndAsync(drain.Token);
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(timeout);
+        // A read is stopped at once when the agent stops. A write is given StopGrace to finish on its own first:
+        // killed part-way, git can leave a half-updated working tree, a half-removed worktree or a stale index.lock.
+        using var deadline = new CancellationTokenSource(timeout);
+        using var grace = new CancellationTokenSource();
+        using var stopping = write ? ct.Register(() => CancelAfter(grace, StopGrace)) : default;
+        using var wait = write
+            ? CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, grace.Token)
+            : CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, ct);
         try
         {
-            await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            await process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            try
+            await StopAsync(process, gently: write).ConfigureAwait(false);
+            Abandon(drain, stdout, stderr);
+            var why = ct.IsCancellationRequested ? "the agent is stopping" : $"it timed out after {timeout.TotalSeconds:0}s";
+            var left = write ? LeftoverLock(workingDirectory) : null;
+            if (write)
             {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                // already exited
+                _logger?.LogWarning("Stopped git {Command} in {Directory} part-way because {Why}{Lock}", Command(args), workingDirectory, why,
+                    left is null ? "" : $"; it left {left} behind");
             }
 
             ct.ThrowIfCancellationRequested();
-            return new GitResult(-1, "", $"git {args[^1]} timed out after {timeout.TotalSeconds:0}s", true);
+            var note = left is null ? "" : $" It was stopped part-way and left {left} behind: check the working tree with git status, and once no git is running there, delete that file.";
+            return new GitResult(-1, "", $"git {args[^1]} timed out after {timeout.TotalSeconds:0}s.{note}", true);
         }
 
-        return new GitResult(process.ExitCode, await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false), false);
+        // Git has exited, but a program it started may still hold the pipes open: read for a little longer, then give up.
+        var exit = process.ExitCode;
+        var both = Task.WhenAll(stdout, stderr);
+        if (await Task.WhenAny(both, Task.Delay(DrainTimeout, CancellationToken.None)).ConfigureAwait(false) != both)
+        {
+            Abandon(drain, stdout, stderr);
+            _logger?.LogWarning("git {Command} in {Directory} exited with code {Exit}, but a program it started still holds its output open; stopped reading after {Seconds}s",
+                Command(args), workingDirectory, exit, DrainTimeout.TotalSeconds);
+            return new GitResult(exit, "", $"git {Command(args)} exited with code {exit}, but a program it started (a credential helper, or an ssh connection kept open) still holds its output, so its output was given up after {DrainTimeout.TotalSeconds:0}s.", false, OutputAbandoned: true);
+        }
+
+        return new GitResult(exit, await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false), false);
     }
+
+    private static void CancelAfter(CancellationTokenSource source, TimeSpan delay)
+    {
+        try
+        {
+            source.CancelAfter(delay);
+        }
+        catch (ObjectDisposedException)
+        {
+            // the command has already finished
+        }
+    }
+
+    /// <summary>Stops reading output nobody will wait for, and keeps its failure from going unobserved.</summary>
+    private static void Abandon(CancellationTokenSource drain, params Task[] readers)
+    {
+        drain.Cancel();
+        foreach (var reader in readers)
+        {
+            _ = reader.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        }
+    }
+
+    /// <summary>
+    /// Stops git and everything it started. <paramref name="gently"/>, on macOS and Linux, it is first sent
+    /// <c>SIGTERM</c>, on which git removes its own lock files, and only killed if it has not ended after
+    /// <see cref="TerminateGrace"/>. Windows has no such signal: there it is killed.
+    /// </summary>
+    private async Task StopAsync(Process process, bool gently)
+    {
+        if (gently && !OperatingSystem.IsWindows())
+        {
+            try
+            {
+                if (!process.HasExited && Terminate(process.Id) == 0)
+                {
+                    using var patience = new CancellationTokenSource(TerminateGrace);
+                    await process.WaitForExitAsync(patience.Token).ConfigureAwait(false);
+                    return;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // still running: killed below
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
+            {
+                // gone already, or no kill(2) to call: killed below
+            }
+        }
+
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // already exited
+        }
+    }
+
+    /// <summary>
+    /// The <c>index.lock</c> of the working tree at <paramref name="workingDirectory"/>, when one is there after
+    /// git was stopped. Found from the <c>.git</c> folder or file directly: no git is run to find it.
+    /// </summary>
+    internal static string? LeftoverLock(string workingDirectory)
+    {
+        try
+        {
+            var dotGit = Path.Combine(workingDirectory, ".git");
+            string? gitDir = null;
+            if (Directory.Exists(dotGit))
+            {
+                gitDir = dotGit;
+            }
+            else if (File.Exists(dotGit) && File.ReadLines(dotGit).FirstOrDefault() is { } line && line.StartsWith("gitdir:", StringComparison.Ordinal))
+            {
+                var target = line["gitdir:".Length..].Trim();
+                gitDir = Path.IsPathRooted(target) ? target : Path.GetFullPath(Path.Combine(workingDirectory, target));
+            }
+
+            var lockFile = gitDir is null ? null : Path.Combine(gitDir, "index.lock");
+            return lockFile is not null && File.Exists(lockFile) ? lockFile : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private const int SigTerm = 15;
+
+#pragma warning disable CA2101, SYSLIB1054 // no strings to marshal; LibraryImport would need unsafe code switched on for the whole project
+    [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
+    private static extern int Kill(int pid, int signal);
+#pragma warning restore CA2101, SYSLIB1054
+
+    private static int Terminate(int pid) => Kill(pid, SigTerm);
 }

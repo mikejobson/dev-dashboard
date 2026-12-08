@@ -95,7 +95,7 @@ if (logDirectory is not null)
 
 builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection(AgentOptions.SectionName));
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton<GitRunner>(_ => new GitRunner());
+builder.Services.AddSingleton<GitRunner>(sp => new GitRunner(logger: sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<GitRunner>>()));
 builder.Services.AddSingleton<FetchService>();
 builder.Services.AddSingleton<RepoScanner>();
 builder.Services.AddSingleton<SizeCache>(_ => new SizeCache());

@@ -28,6 +28,14 @@ public sealed class ActionsOptions
     /// <summary>Timeout for the actions that talk to a remote (fetch, push).</summary>
     public int NetworkTimeoutSeconds { get; set; } = 120;
 
+    /// <summary>
+    /// Timeout for the local git commands that change a repository: a fast-forward (<c>merge --ff-only</c>),
+    /// <c>worktree remove</c>, deleting branches, dropping a stash. Generous, because git killed part-way can
+    /// leave a half-updated working tree or a stale <c>index.lock</c>: a large checkout, Git LFS, or a virus
+    /// scanner on Windows can take minutes. Reads keep <c>Agent:GitTimeoutSeconds</c>.
+    /// </summary>
+    public int WriteTimeoutSeconds { get; set; } = 900;
+
     /// <summary>Timeout for a clone, which downloads a whole repository.</summary>
     public int CloneTimeoutSeconds { get; set; } = 900;
 

@@ -1621,3 +1621,94 @@ long-poll tests' wall-clock upper bounds are 20 seconds; the Part Four page test
 **Not done.** The `--no-deps` help text in `AgentCli.cs`/`ServiceCli.cs` still says it stops
 `dotnet list package`, which the agent no longer runs (product code owned by the other branches).
 Screenshots: a marked place in the README.
+
+## 28. Agent action safety (0.9.0)
+
+Five findings from a review of the agent's actions, each checked against the 0.8.4 code before it was
+fixed. All five held.
+
+**Writes get their own timeout, and are not cut off on stop.** Every action's local git command ran
+under `Agent:GitTimeoutSeconds` (30), the scan's read timeout, and `GitRunner` killed the process tree
+on that timeout and as soon as the host cancelled. A fast-forward of a big tree, Git LFS, a virus
+scanner, or `worktree remove` over a large ignored `node_modules` can take longer, and git killed
+part-way leaves a half-updated working tree, a half-removed worktree or a stale `index.lock`.
+`GitRunner.ExecuteAsync` now takes `write: true`, which every action that changes a repository passes
+(fetches, push, clone, fast-forward, worktree remove/prune, branch -d, stash drop). For such a command:
+
+- the local ones get `Agent:Actions:WriteTimeoutSeconds` (900, never less than the read timeout);
+  network ones keep `NetworkTimeoutSeconds`, a clone `CloneTimeoutSeconds`;
+- host cancellation no longer kills it at once: it gets `StopGrace` (15 s) to finish. 15 s sits under
+  launchd's default 20-second `ExitTimeOut` and the host's 30-second shutdown timeout, neither of which
+  this change touches. If it finishes, its result is returned and the worker's report, cancelled by the
+  stop, goes to `UnreportedResults` as before and is sent on the next start;
+- when it must be stopped (timeout, or the grace ran out), macOS and Linux first send `SIGTERM` (git's
+  lockfile code removes its `*.lock` files on that signal) and kill the tree only after 5 s more;
+- afterwards the working tree's `index.lock` is looked for (through `.git`, or a linked worktree's
+  `gitdir:` file, without running git) and, when present, named in the result and the log with what to
+  do. The agent does not delete it: it cannot prove no other git started meanwhile, and a lock after a
+  kill means the tree needs looking at anyway. Git's own "index.lock: File exists" message is what a
+  later action then shows.
+
+Not covered: on Linux, systemd's default `KillMode=control-group` sends `SIGTERM` to git together with
+the agent when the service stops, and a Windows scheduled task is ended with no signal at all; the
+service definitions are unchanged. An update restart never overlaps an action (both hold `AgentGate`).
+`Program.cs` now hands `GitRunner` a logger (one line).
+
+**Output is not waited for for ever.** `GitRunner` and `ProcessToolRunner` awaited stdout and stderr
+to the end after the process exited. A child that outlives it and inherited the pipes (a credential
+helper daemon, an ssh `ControlPersist` master, something npm started) kept them open, and the scan loop
+hung with no log line. Both now read for `DrainTimeout` (5 s) after exit, then cancel the readers, log a
+warning, and return the exit code with `OutputAbandoned`, which makes `Ok` false: output known to be
+incomplete must not be parsed as a scan result. A daemon like that is started once, so this costs one
+failed read, not every one.
+
+**A checked archive is kept when the trash step fails.** The archive was deleted when moving the folder
+to the trash failed, so that the action was all or nothing. But a failed move may have taken part of
+the folder (a recycle that failed half-way), and then the archive was the only whole copy. Now, once
+the archive is read back, the folder is re-walked and the manifest is written, the archive is kept
+whatever happens next. A failed move is reported as a failure ("archived, folder not removed") that
+carries `Archive`. `ActionQueue.SettleTombstonesAsync` records an archive from a failed `ArchiveProject`
+just as from a successful one (but leaves older plain-removal tombstones alone), so the Removed list
+shows it, with Restore, beside the folder that is still reported; restoring needs a free folder, which
+the hub already required. No contract or schema change: `ArchiveResult` on a failed result is new
+meaning for an existing optional field. A 0.8.4 hub drops the tombstone of a failed archive, so there
+the archive is only named in the output; a 0.8.4 agent never sends one.
+
+**Sockets and named pipes are not archived.** `ProjectArchive.PlanAsync` took every entry that was not a
+folder or link for a file. Opening a socket fails, so a project holding git's fsmonitor socket or a dev
+server's could never be archived; opening a named pipe with no writer blocks in `open()`, which no
+token can interrupt, while the action holds `AgentGate`. `SpecialFile.KindOf` asks `lstat` (through the
+runtime's System.Native shim, as `RepoFile` does) about any entry with no length, and the walk lists
+sockets, pipes and devices in `Skipped` as "(a socket, not content)" and so on. Belt and braces, the
+writer no longer opens a file the walk saw as empty: there is nothing to read, so a pipe the walk could
+not identify cannot block it, and a file that grew meanwhile is caught by the second walk. On Windows
+nothing is skipped: a Unix-domain socket there is a reparse point, but so are OneDrive placeholders and
+deduplicated files, which are content; a socket that cannot be opened fails the archive with the folder
+untouched.
+
+**The Recycle Bin is not allowed to delete.** `WindowsRecycleBin` calls `SHFileOperationW` with
+`FOF_ALLOWUNDO | FOF_NOCONFIRMATION`. When the shell cannot recycle something it offers to delete it for
+good, and `FOF_NOCONFIRMATION` says yes; the post-check only saw that the folder had gone. Microsoft's
+documentation does not describe that fallback, and none of the alternatives guarantees anything:
+`FOF_WANTNUKEWARNING` "partially overrides" `FOF_NOCONFIRMATION` and presumably shows a dialog, which a
+headless agent cannot answer; `FOFX_RECYCLEONDELETE` makes no promise for what cannot be recycled;
+`IFileOperationProgressSink::PreDeleteItem` with `TSF_DELETE_RECYCLE_IF_POSSIBLE` could cancel a
+permanent delete, but needs COM interop that could not be run here. So the conservative change is a
+stricter pre-check: the agent already refused a bin switched off for any drive and a folder larger than
+the smallest bin, and now walks the folder and refuses when any path is over `MAX_PATH` (259) where it
+is, or would be in the bin (`<root>$Recycle.Bin\<SID>\$Rxxxxxx<ext>` plus its path inside the folder,
+with 68 characters allowed for the SID), or when part of the folder cannot be read. The message
+suggests deleting the build output or setting `Agent:Actions:TrashDirectory`, a same-volume rename that
+takes any depth. The arithmetic (`RecycleBinPaths.TooLong`) is tested on every OS, and a Windows-only
+test checks that a real folder too deep for the bin is refused and left in place. **Not verified on a
+Windows machine:** the path-length fallback itself, whether other cases make the shell delete instead,
+and the Windows-only test, which only CI's windows-latest job runs.
+
+**Tests.** `GitProcessTests` drives `GitRunner` with a shell script standing in for git: a write the
+agent is stopped during finishes; one that outlasts the grace gets `SIGTERM`; a read is stopped at once;
+a timed-out write gets `SIGTERM` first; a killed one names its `index.lock`; output held open by a
+leftover child is given up in seconds, for git and for `ProcessToolRunner`. `ProjectActionTests` has a
+git wrapper whose merge takes 4 s against a 3-second read timeout. `ArchiveTests` covers a pipe and a
+socket in a project, and a failed trash step that keeps a restorable archive; `ArchiveHubTests` that the
+hub records it. The process tests are `[UnixFact]` (no sh or SIGTERM on Windows), so on Windows the
+write timeout, the stop grace and the drain bound are exercised by no test.

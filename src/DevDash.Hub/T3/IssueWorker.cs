@@ -377,7 +377,7 @@ public sealed class IssueWorker(
         }
 
         // Only threads started since write-back was switched on: switching it on does not comment on every issue the
-        // trigger ever started. (Settings saved before 0.8.5 have no date, and keep writing back as they did.)
+        // trigger ever started. (Settings saved before 0.8.4 have no date, and keep writing back as they did.)
         var queuedAt = settings.WriteBackSince is null ? null : await starts.QueuedAtAsync(waiting.Select(r => r.ActionId!.Value), ct);
         foreach (var row in waiting)
         {

@@ -204,7 +204,7 @@ public sealed class AgentActionEntity
 
     /// <summary>
     /// When the hub stopped waiting for the result of this claimed action and recorded it as failed. Null otherwise.
-    /// While it is set, a result the agent reports late is still accepted and replaces the failure (0.8.5).
+    /// While it is set, a result the agent reports late is still accepted and replaces the failure (0.8.4).
     /// </summary>
     public DateTimeOffset? LeaseExpiredAt { get; set; }
 

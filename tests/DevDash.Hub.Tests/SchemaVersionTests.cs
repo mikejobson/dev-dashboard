@@ -54,7 +54,7 @@ public sealed class SchemaVersionTests : IDisposable
     [Fact]
     public async Task A_database_from_an_older_hub_is_upgraded_stamped_and_every_table_reads()
     {
-        // As a 0.8.3 hub left it: no version stamp, without the column 0.8.5 added, without a table, with a row.
+        // As a 0.8.3 hub left it: no version stamp, without the column 0.8.4 added, without a table, with a row.
         await using (var db = Open())
         {
             await db.Database.EnsureCreatedAsync();

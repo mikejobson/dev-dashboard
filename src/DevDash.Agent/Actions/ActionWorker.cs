@@ -234,7 +234,7 @@ public sealed class ActionWorker(
             }
             catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
-                // The hub no longer awaits it (a hub before 0.8.5 that gave up, or a row trimmed): trying again changes nothing.
+                // The hub no longer awaits it (a hub before 0.8.4 that gave up, or a row trimmed): trying again changes nothing.
                 logger.LogWarning("The hub would not take the result of action {Id}: {Error}", id, ex.Message);
                 return;
             }

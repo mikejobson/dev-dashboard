@@ -6,7 +6,7 @@ namespace DevDash.Agent.Actions;
 /// <summary>
 /// Results the agent could not deliver to the hub, kept in a small file so they survive a hub restart, a network
 /// outage and an agent restart. <see cref="ActionWorker"/> sends them again before each poll until the hub takes
-/// them or says it never will (404), for up to <see cref="KeepFor"/>. A hub from 0.8.5 accepts a result that
+/// them or says it never will (404), for up to <see cref="KeepFor"/>. A hub from 0.8.4 accepts a result that
 /// arrives after it gave up waiting and corrects its record; an older one answers 404 and the entry is dropped.
 /// </summary>
 public sealed class UnreportedResults

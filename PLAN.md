@@ -1472,7 +1472,7 @@ A review of every path that can delete something, and of how scans fail. What ch
 Contracts: optional fields only (`DevEntry.StaleSince`, the new `SafetyFacts` fields, `AgentHello`).
 `SnapshotSchema.Version` stays 1. No database changes.
 
-## 26. Hub reliability and backup (0.8.5)
+## 26. Hub reliability and backup (0.8.4)
 
 A review of what happens when things go wrong: an agent that stops mid-action, a GitHub poll that half fails,
 an alert channel that is down for a day, a hub disk that dies. What changed:
@@ -1520,7 +1520,7 @@ an alert channel that is down for a day, a hub disk that dies. What changed:
   explicitly.
 - **Issue threads.** An automatic start the agent never claimed goes back to pending and is started again; a
   manual one stays failed. Only a successful lookup of who added the label is cached. Write-back applies only to
-  threads queued since it was switched on (`IssueSettings.WriteBackSince`; settings saved before 0.8.5 keep the
+  threads queued since it was switched on (`IssueSettings.WriteBackSince`; settings saved before 0.8.4 keep the
   old behaviour), and the comment is recorded before the label is swapped.
 - **Lighter page loads.** The action-button lookup leaves out T3 starts (whose JSON holds the prompt) as well as
   refreshes; finding decisions load three columns.

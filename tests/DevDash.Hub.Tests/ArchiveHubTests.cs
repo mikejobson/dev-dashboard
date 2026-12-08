@@ -272,7 +272,7 @@ public class ArchiveHubTests
         Assert.True((await queue.QueueAsync("mac", ArchiveOf(factory, "old"), "me")).Ok);
         Assert.True((await queue.QueueAsync("mac", AgentAction.Fetch("/dev/old"), "me")).Ok);
 
-        // One action a claim (0.8.5): nothing waits behind the archive on a lease that is already running.
+        // One action a claim (0.8.4): nothing waits behind the archive on a lease that is already running.
         Assert.Equal(AgentActionKind.Fetch, Assert.Single(await ClaimAsync(agent)).Action.Kind);
         Assert.Equal(AgentActionKind.ArchiveProject, Assert.Single(await ClaimAsync(agent)).Action.Kind);
         var second = Assert.Single(await ClaimAsync(agent));
@@ -288,7 +288,7 @@ public class ArchiveHubTests
         clock.Now += TimeSpan.FromMinutes(200);
         await queue.ExpireStaleAsync();
         Assert.Equal(AgentActionStatus.Failed, (await queue.RecentAsync()).Single(r => r.Kind == AgentActionKind.ArchiveProject).Status);
-        // Its tombstone waits, unconfirmed, for a late result or a scan without the folder (0.8.5).
+        // Its tombstone waits, unconfirmed, for a late result or a scan without the folder (0.8.4).
         Assert.Null(Assert.Single(await TombstoneRowsAsync(factory)).RemovedAt);
     }
 

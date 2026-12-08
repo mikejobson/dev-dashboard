@@ -39,7 +39,7 @@ public sealed class IssueSettings
 
     /// <summary>
     /// When write-back (a comment or the label swap) was last switched on, set by <see cref="IssueSettingsStore"/>:
-    /// only threads queued since then are written back. Null for settings saved before 0.8.5.
+    /// only threads queued since then are written back. Null for settings saved before 0.8.4.
     /// </summary>
     public DateTimeOffset? WriteBackSince { get; set; }
 

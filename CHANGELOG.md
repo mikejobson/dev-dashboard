@@ -9,17 +9,65 @@ The agent and the hub share one version number. Agents update themselves (see
 
 ## Unreleased
 
-Hub:
-- `docker-compose.yml` has health checks for both containers, starts the hub once Tailscale is
-  healthy and restarts it with Tailscale, and rotates container logs. `ANTHROPIC_API_KEY` is gone
-  from the compose file and `.env.example`: nothing read it.
-- `.env.example` defaults `TZ` to UTC and explains what it changes.
+## 0.8.4 (2026-12-08)
+
+Fixes from a full review: places the dashboard could lead to lost work, scans that failed under
+load, hub reliability, and a built-in backup. Update the hub first, then the agents; the agent-side
+fixes apply once each agent is updated.
+
+Safety:
+- The "untouched repo" finding uses the Safety page's verdict and no longer offers `rm -rf`.
+- A branch whose upstream is gone is only offered a forced delete when the scan proved a squash
+  merge, and that delete only runs if the branch has not moved. Unproven branches get Inspect only.
+- Every `git status` call sets its own flags, so git config cannot hide untracked or ignored files.
+  The scan also reports files marked skip-worktree or assume-unchanged, and nested repositories
+  that have no `.gitmodules` entry.
+- Removing a worktree is offered only when its own scan says safe, and the agent refuses one with
+  changes, untracked files or ignored files that are not build output. "Remove N safe projects"
+  takes safe repositories only, never linked worktrees.
+- An archive leaves a folder out only when git reports it as ignored and nothing tracked is inside.
+- A copied cleanup script checks the host name before it runs, and no fix commands are offered for
+  an offline machine or a stale entry.
+- Squash detection no longer trusts the patch-by-patch proof when the branch has a merge commit.
+- The MCP `safe_to_remove` tool says whether the machine is online, when it was last scanned and
+  fetched, and never to delete by hand.
+- A Run dialog on a repository page keeps the finding and machine it was opened for.
 
 Agent:
+- A scan failure costs one entry, not the whole machine. An entry that could not be read keeps its
+  last good state, shown as stale, and is never called safe or an orphaned worktree.
+- Rescans after file changes are throttled per entry (at most once a minute, backing off to five)
+  and no longer re-read machine facts or T3 Code. Commits and branch changes are now noticed at once.
+- A just-updated agent confirms itself with a quick call to the hub instead of a full scan, and is
+  not rolled back while the hub cannot be reached.
+- One action is taken per claim. Results the hub did not take are kept in
+  `agent-unreported.json` and sent again.
+- An unexpected error in a background loop no longer stops the agent. It exits 1 if a loop does
+  fail and 78 when `agent.json` is malformed, so every service manager restarts it.
 - `devdash-agent install` accepts `--no-disk` and `--no-dev-servers`, as `run` does, and warns
   when a scan root does not exist.
 - The install scripts accept `DEVDASH_VERSION` as `0.8.3` as well as `v0.8.3`, and `install.sh`
   says how to put `~/.local/bin` on your `PATH` when it is not.
+
+Hub:
+- Daily backups of the database and keys in `/data/backups` (the newest 7 are kept), a "Back up
+  now" button and downloads on the Machines page, and a `restore` command. See
+  [docs/backup.md](docs/backup.md). New alerts: "Hub disk low" and "Hub backup failed".
+- Each action has its own lease, a result that arrives late replaces the "failed", and a removal
+  whose result never came keeps its record until a scan confirms the folder is gone.
+- An unexpected error in a background poller no longer stops the hub.
+- A GitHub poll that partly fails keeps the previous answer for the failed part and says it is
+  stale. Repositories that answer "forbidden" are rechecked every 6 hours, not every poll.
+- Alerts that could not be delivered are retried hourly instead of being dropped, "T3 done" is
+  sent once, and T3 alerts are not repeated when T3 Code restarts.
+- Issue threads: a start no agent claimed is tried again; write-back applies only to threads
+  started after it was switched on.
+- The database carries a schema version. The hub refuses to start on a database from a newer
+  version, with a message saying so.
+- `docker-compose.yml` has health checks for both containers, starts the hub once Tailscale is
+  healthy and restarts it with Tailscale, and rotates container logs. `ANTHROPIC_API_KEY` is gone
+  from the compose file and `.env.example`: nothing read it.
+- `.env.example` defaults `TZ` to UTC and explains what it changes.
 
 Project:
 - The README is now a short install guide; the feature reference moved to [docs/](docs/).

@@ -18,7 +18,7 @@ public static partial class SchemaUpgrade
     /// The schema this hub writes, stamped in SQLite's <c>PRAGMA user_version</c>. Raise it whenever the model
     /// changes (a test compares the model with <see cref="ModelHash"/> and fails until it is raised). A database
     /// stamped with a higher number was written by a newer hub, and this one refuses to start on it rather than
-    /// misread it. Databases from before 0.8.5 carry 0.
+    /// misread it. Databases from before 0.8.4 carry 0.
     /// </summary>
     public const int Version = 1;
 

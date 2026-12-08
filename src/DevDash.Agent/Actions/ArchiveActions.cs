@@ -158,7 +158,7 @@ public sealed class ArchiveActions(
         var archive = options.CurrentValue.Archive;
         var format = archive.ResolvedFormat;
         var storeLinks = !(format == ArchiveFormats.Zip && OperatingSystem.IsWindows());
-        Func<string, string, CancellationToken, Task<bool>>? exclude = action.IncludeBuildOutput ? null : UntrackedAsync;
+        Func<string, string, CancellationToken, Task<bool>>? exclude = action.IncludeBuildOutput ? null : IgnoredBuildOutputAsync;
 
         progress?.Invoke($"Looking through {path}.");
         ArchivePlan plan;
@@ -298,12 +298,25 @@ public sealed class ArchiveActions(
         }
     }
 
-    /// <summary>A build folder is only left out when git tracks nothing in it (asked from its parent, so a submodule answers for itself).</summary>
-    private async Task<bool> UntrackedAsync(string parent, string name, CancellationToken ct)
+    /// <summary>
+    /// A folder with a build-output name is only left out when git reports it as ignored and tracks nothing
+    /// in it (both asked from its parent, so a submodule answers for itself). A name alone proves nothing: an
+    /// untracked <c>packages/</c>, <c>dist/</c> or <c>bin/</c> may be source nobody has committed yet, and in a
+    /// repository with no commits every folder is untracked. Anything git could not answer for goes in.
+    /// </summary>
+    internal static async Task<bool> IgnoredBuildOutputAsync(GitRunner git, string parent, string name, TimeSpan timeout, CancellationToken ct)
     {
-        var tracked = await git.RunAsync(parent, ["ls-files", "--", name], Local, ct).ConfigureAwait(false);
+        var ignored = await git.RunAsync(parent, ["check-ignore", "-q", "--", name], timeout, ct).ConfigureAwait(false);
+        if (!ignored.Ok)
+        {
+            return false; // exit 1: not ignored; anything else: unknown
+        }
+
+        var tracked = await git.RunAsync(parent, ["ls-files", "--", name], timeout, ct).ConfigureAwait(false);
         return tracked.Ok && tracked.StdOut.Trim().Length == 0;
     }
+
+    private Task<bool> IgnoredBuildOutputAsync(string parent, string name, CancellationToken ct) => IgnoredBuildOutputAsync(git, parent, name, Local, ct);
 
     /// <summary><c>&lt;folder&gt;/&lt;name&gt;-&lt;yyyyMMdd-HHmmss&gt;.tar.gz</c> and its <c>.json</c>, with a counter when that is taken.</summary>
     internal static (string Archive, string Manifest) Names(string folder, string name, string format, DateTimeOffset now)

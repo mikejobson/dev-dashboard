@@ -10,7 +10,7 @@
   Run it again with no arguments to upgrade: the saved configuration is kept.
 
   Environment:
-    DEVDASH_VERSION      release tag to install, e.g. v0.2.0 (default: the latest release)
+    DEVDASH_VERSION      release to install, e.g. 0.8.3 (v0.8.3 works too; default: the latest release)
     DEVDASH_INSTALL_DIR  where the binaries go (default: %LOCALAPPDATA%\DevDash\bin)
     DEVDASH_REPO         GitHub repository to download from (default: mikejobson/dev-dashboard)
     DEVDASH_BASE_URL     download from this URL prefix instead of GitHub Releases (mirrors, testing)
@@ -87,6 +87,8 @@ function Get-Setting([string] $Name, [string] $Default) {
 
 $repo = Get-Setting 'DEVDASH_REPO' 'mikejobson/dev-dashboard'
 $version = Get-Setting 'DEVDASH_VERSION' 'latest'
+# Release tags are v0.8.3; the hub image tags (and .env) use 0.8.3. Accept either.
+if ($version -match '^[0-9]') { $version = "v$version" }
 $installDir = Get-Setting 'DEVDASH_INSTALL_DIR' (Join-Path $env:LOCALAPPDATA 'DevDash\bin')
 
 # PROCESSOR_ARCHITEW6432 is set when a 32-bit or emulated shell runs on a 64-bit machine.

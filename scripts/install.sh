@@ -9,7 +9,7 @@
 # Run it again with no arguments to upgrade: the saved configuration is kept.
 #
 # Environment:
-#   DEVDASH_VERSION      release tag to install, e.g. v0.2.0 (default: the latest release)
+#   DEVDASH_VERSION      release to install, e.g. 0.8.3 (v0.8.3 works too; default: the latest release)
 #   DEVDASH_INSTALL_DIR  where the binary goes (default: ~/.local/bin)
 #   DEVDASH_REPO         GitHub repository to download from (default: mikejobson/dev-dashboard)
 #   DEVDASH_BASE_URL     download from this URL prefix instead of GitHub Releases (mirrors, testing)
@@ -34,6 +34,11 @@ k0aXqWNBvb+qZtPvX3TI9qA4SAugIBET7+aTgkiY5g/1pS+Wq4C1LdERDg==
 
 repo="${DEVDASH_REPO:-mikejobson/dev-dashboard}"
 version="${DEVDASH_VERSION:-latest}"
+# Release tags are v0.8.3; the hub image tags (and .env) use 0.8.3. Accept either.
+case "$version" in
+  latest | v*) ;;
+  [0-9]*) version="v$version" ;;
+esac
 install_dir="${DEVDASH_INSTALL_DIR:-$HOME/.local/bin}"
 
 say() { printf '%s\n' "$*"; }
@@ -151,7 +156,23 @@ say "Installed $("$agent" --version) to $agent"
 
 case ":$PATH:" in
   *":$install_dir:"*) ;;
-  *) say "Note: $install_dir is not on your PATH; add it, or run $agent by its full path." ;;
+  *)
+    # ~/.local/bin is not on the default PATH on macOS (or on some Linux distributions), so say how
+    # to add it rather than leave every `devdash-agent` command in the README failing.
+    case "${SHELL:-}" in
+      */zsh) profile="$HOME/.zprofile" ;;
+      */bash) profile="$HOME/.bashrc" ;;
+      *) profile="your shell's profile" ;;
+    esac
+    say ""
+    say "Warning: $install_dir is not on your PATH, so typing devdash-agent will not find it."
+    say "Add this line to $profile and open a new terminal:"
+    say ""
+    say "  export PATH=\"$install_dir:\$PATH\""
+    say ""
+    say "Until then, run it as $agent."
+    say ""
+    ;;
 esac
 
 if [ "${DEVDASH_NO_SERVICE:-0}" = "1" ]; then

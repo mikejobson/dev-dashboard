@@ -4,8 +4,14 @@
 @inject T3Starts Starts
 @inject ActionBoard Board
 @inject IOptionsMonitor<HubOptions> Options
+@implements IDisposable
 <span class="act">
-    <button type="button" class="@Class @(Blocked ? "is-disabled" : "")" aria-disabled="@(Blocked ? "true" : "false")" title="@Tooltip" @onclick="OpenAsync">@Label</button>
+    <button type="button" class="@Class @(Blocked || _preparing ? "is-disabled" : "")" aria-disabled="@(Blocked || _preparing ? "true" : "false")" aria-busy="@(_preparing ? "true" : "false")"
+            title="@Tooltip" @onclick="OpenAsync">@(_preparing ? PreparingLabel : Label)</button>
+    @if (_openError is not null)
+    {
+        <span class="chip danger" role="alert">@_openError</span>
+    }
     @if (_queued is { Status: T3StartStatus.Failed } failed)
     {
         <span class="chip danger" title="@failed.Error">thread did not start on @failed.MachineName</span>
@@ -132,7 +138,11 @@
     /// <summary>The "Other" entry of the Start from list; never a valid ref, so it cannot clash with one.</summary>
     private const string OtherValue = "\u0000other";
 
-    private bool _open, _busy, _otherBase;
+    private bool _open, _busy, _otherBase, _preparing;
+    private string? _openError;
+
+    /// <summary>On the button while the dialog's fields are built: an issue's comments are read from GitHub first.</summary>
+    private string PreparingLabel => Prepare is null ? Label : "Reading the issue…";
     private IReadOnlyList<BaseOption> _baseOptions = [];
     private int _target;
     private string _prompt = "", _title = "", _branch = "", _base = "", _login = "";
@@ -181,16 +191,31 @@
     /// <summary>Opens the dialog, as a click would (the command palette's "Ask Claude in T3" does this through the page).</summary>
     public async Task OpenAsync()
     {
-        if (Blocked)
+        // A second click while GitHub is being asked does not start a second request.
+        if (Blocked || _preparing || _open)
         {
             return;
         }
 
-        _login = await Board.LoginAsync();
-        _error = null;
-        _target = Math.Max(0, Targets.ToList().FindIndex(t => t.Availability.Available));
-        await FillAsync();
-        _open = true;
+        _preparing = true;
+        _openError = null;
+        try
+        {
+            _login = await Board.LoginAsync();
+            _error = null;
+            _target = Math.Max(0, Targets.ToList().FindIndex(t => t.Availability.Available));
+            await FillAsync();
+            _open = true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !_disposed)
+        {
+            // Said here rather than taking the page down: nothing was queued.
+            _openError = "Could not prepare the thread: " + ex.Message;
+        }
+        finally
+        {
+            _preparing = false;
+        }
     }
 
     private async Task PickAsync(ChangeEventArgs e)
@@ -198,7 +223,14 @@
         if (int.TryParse(e.Value?.ToString(), out var index))
         {
             _target = index;
-            await FillAsync();
+            try
+            {
+                await FillAsync();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !_disposed)
+            {
+                _error = "Could not prepare the thread for that machine: " + ex.Message;
+            }
         }
     }
 
@@ -281,4 +313,8 @@
             _busy = false;
         }
     }
+
+    private bool _disposed;
+
+    public void Dispose() => _disposed = true;
 }

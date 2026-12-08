@@ -1,5 +1,7 @@
 @inherits LayoutComponentBase
 @inject Microsoft.Extensions.Options.IOptionsMonitor<AuthOptions> Auth
+@inject NavigationManager Nav
+@implements IDisposable
 
 <div class="shell">
     <aside class="sidebar">
@@ -19,7 +21,20 @@
                 Set <code>DEVDASH_ALLOWED_USERS</code> in the hub's <code>.env</code> to your Tailscale login(s) and restart the hub.
             </div>
         }
-        @Body
+        @* One failing handler or load shows this in place of the page, not "An unhandled error has occurred" for the whole tab. *@
+        <ErrorBoundary @ref="_boundary">
+            <ChildContent>@Body</ChildContent>
+            <ErrorContent Context="error">
+                <div class="banner danger page-error" role="alert">
+                    <strong>Something on this page failed.</strong> @error.Message
+                    <div class="page-error-actions">
+                        <button type="button" @onclick="Recover">Try again</button>
+                        <button type="button" onclick="location.reload()">Reload the page</button>
+                    </div>
+                    <div class="muted small">The rest of the dashboard still works. The hub's log has the details.</div>
+                </div>
+            </ErrorContent>
+        </ErrorBoundary>
     </main>
 </div>
 
@@ -28,3 +43,17 @@
     <a href="." class="reload">Reload</a>
     <span class="dismiss">🗙</span>
 </div>
+
+@code {
+    private ErrorBoundary? _boundary;
+
+    protected override void OnInitialized() => Nav.LocationChanged += OnLocationChanged;
+
+    // Another page starts afresh: the error was this page's.
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) =>
+        _ = InvokeAsync(Recover);
+
+    private void Recover() => _boundary?.Recover();
+
+    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
+}

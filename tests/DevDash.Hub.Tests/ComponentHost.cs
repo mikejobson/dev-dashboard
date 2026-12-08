@@ -1,6 +1,8 @@
 using System.Net.Http.Json;
 using Bunit;
 using DevDash.Contracts;
+using DevDash.Hub.Services;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DevDash.Hub.Tests;
@@ -17,6 +19,10 @@ public sealed class ComponentHost : IDisposable
         _ = Factory.Services; // starts the hub, which creates the database
         Context = new BunitContext();
         Context.JSInterop.Mode = JSRuntimeMode.Loose;
+        // Signed in as "me", as the hub's own sign-in would put it; the per-circuit services see that user.
+        Context.AddAuthorization().SetAuthorized("me").SetClaims(new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, "me"));
+        Context.Services.AddScoped(sp => new ActionBoard(Get<ActionQueue>(), sp.GetRequiredService<AuthenticationStateProvider>()));
+        Context.Services.AddScoped(sp => new RefreshBoard(Get<RefreshService>(), sp.GetRequiredService<AuthenticationStateProvider>(), Get<TimeProvider>()));
         Context.Services.AddFallbackServiceProvider(Factory.Services);
     }
 

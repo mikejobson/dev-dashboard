@@ -307,13 +307,17 @@ public sealed class IssueWorker(
         bool Allowed(IssueComment c) => c.Author is { } login && allowed.Contains(login);
 
         IReadOnlyList<IssueComment> comments = [];
+        var commentsUnread = false;
         try
         {
             comments = await client.LatestCommentsAsync(issue.RepoKey, issue.Number, issue.Comments, automatic && strangersWrite ? CommentsRead : T3Prompts.MaxComments, ct);
         }
-        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or GitHubAuthException)
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or GitHubAuthException
+            // A GitHub timeout is a TaskCanceledException too; only the caller's own cancellation goes further.
+            || (ex is OperationCanceledException && !ct.IsCancellationRequested))
         {
             logger.LogDebug("Could not read the comments of {Repo}#{Number}: {Error}", issue.Repo, issue.Number, ex.Message);
+            commentsUnread = issue.Comments > 0;
         }
 
         var omitted = 0;
@@ -330,6 +334,12 @@ public sealed class IssueWorker(
             {
                 warning = $"The prompt includes comments by {string.Join(", ", strangers)}, who {(strangers.Count == 1 ? "is" : "are")} not on the allowed list: read them in the prompt before starting, or take them out.";
             }
+        }
+
+        if (commentsUnread && !automatic)
+        {
+            var unread = $"GitHub did not answer when asked for the {Fmt.Count(issue.Comments, "comment")} on this issue, so the prompt has the issue without them.";
+            warning = warning is null ? unread : warning + " " + unread;
         }
 
         var prompt = T3Prompts.RenderIssue(template, new IssuePromptInput

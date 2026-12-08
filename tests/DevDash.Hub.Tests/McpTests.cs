@@ -228,6 +228,46 @@ public class McpTests
     }
 
     [Fact]
+    public async Task Safe_to_remove_says_how_fresh_each_verdict_is_and_never_to_delete_by_hand()
+    {
+        using var factory = await HubAsync();
+        var now = factory.Services.GetRequiredService<TimeProvider>().GetUtcNow();
+        const string Sha = "1111111111111111111111111111111111111111";
+        var done = new DevEntry
+        {
+            Root = "/dev", Name = "done", Path = "/dev/done", Kind = EntryKind.GitRepo, LastModified = now.AddDays(-200),
+            Git = new GitState
+            {
+                Branch = "main", HeadSha = Sha, Upstream = "origin/main", CommonDir = "/dev/done/.git", LastFetchAt = now.AddHours(-5),
+                Remotes = [new RemoteInfo { Name = "origin", Url = "https://github.com/acme/done.git", Normalized = "github.com/acme/done" }],
+                Branches = [new BranchInfo { Name = "main", Sha = Sha, Upstream = "origin/main", IsCurrent = true, OnRemote = true }],
+                Worktrees = [new WorktreeInfo { Path = "/dev/done", Branch = "main" }],
+                Safety = new SafetyFacts { BranchesChecked = true, HeadOnRemote = true },
+            },
+        };
+        await factory.Services.GetRequiredService<SnapshotStore>().IngestAsync(new MachineSnapshot
+        {
+            Machine = new MachineInfo { MachineId = "box", Hostname = "box", AgentVersion = "0.8.4" },
+            ScannedAt = now.AddMinutes(-7),
+            Roots = ["/dev"],
+            Entries = [done],
+        });
+        await using var client = await ClientAsync(factory, await TokenAsync(factory));
+
+        var result = await CallAsync(client, "safe_to_remove");
+
+        Assert.Contains("Do not delete anything by hand", result.GetProperty("note").GetString());
+        var row = Assert.Single(result.GetProperty("candidates").EnumerateArray());
+        Assert.Equal("/dev/done", row.GetProperty("path").GetString());
+        Assert.True(row.GetProperty("online").GetBoolean());
+        Assert.Equal(now.AddMinutes(-7), row.GetProperty("scannedAt").GetDateTimeOffset());
+        Assert.Equal(now.AddHours(-5), row.GetProperty("lastFetchAt").GetDateTimeOffset());
+
+        var tools = await client.ListToolsAsync();
+        Assert.Contains("Never delete these folders by hand", tools.Single(t => t.Name == "safe_to_remove").Description);
+    }
+
+    [Fact]
     public async Task An_unknown_project_is_an_error_that_says_what_to_do()
     {
         using var factory = await HubAsync();

@@ -115,7 +115,17 @@ public sealed class ActionQueue(
         snapshots.Machines.Where(m => CanRun(m.MachineId)).Select(m => m.MachineId).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Queues an action that a browser user has confirmed. Returns the reason when it is refused.</summary>
-    public async Task<QueueOutcome> QueueAsync(string machineId, AgentAction action, string queuedBy, Finding? finding = null, CancellationToken ct = default)
+    public Task<QueueOutcome> QueueAsync(string machineId, AgentAction action, string queuedBy, Finding? finding = null, CancellationToken ct = default) =>
+        QueueAsync(machineId, action, queuedBy, finding, alsoRecord: null, ct);
+
+    /// <summary>
+    /// Queues an action, and lets the caller record what goes with it (a T3 thread, an issue's start) in the same
+    /// transaction: <paramref name="alsoRecord"/> is given the context and the action's row, before the commit, also
+    /// when the same action was already on its way. The agent is only woken after the commit, so it can never claim
+    /// (or report) an action whose records are not there yet, and a failure leaves none of them behind.
+    /// </summary>
+    public async Task<QueueOutcome> QueueAsync(string machineId, AgentAction action, string queuedBy, Finding? finding,
+        Func<DevDashDbContext, AgentActionEntity, CancellationToken, Task>? alsoRecord, CancellationToken ct = default)
     {
         var isUpdate = action is { Kind: AgentActionKind.UpdateAgent };
         var isRefresh = action is { Kind: AgentActionKind.Refresh };
@@ -264,12 +274,20 @@ public sealed class ActionQueue(
         var json = AgentActions.Key(action);
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var pending = await db.AgentActions
             .Where(a => a.MachineId == machine.MachineId && (a.Status == AgentActionStatus.Queued || a.Status == AgentActionStatus.Claimed))
             .ToListAsync(ct);
         if (pending.FirstOrDefault(a => a.ActionJson == json && (a.Status == AgentActionStatus.Claimed || a.ExpiresAt > now)) is { } same)
         {
             // A double click, or a second tab: the same action is already on its way.
+            if (alsoRecord is not null)
+            {
+                await alsoRecord(db, same, ct);
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+            }
+
             return new QueueOutcome(same, null);
         }
 
@@ -315,6 +333,12 @@ public sealed class ActionQueue(
             await db.SaveChangesAsync(ct);
         }
 
+        if (alsoRecord is not null)
+        {
+            await alsoRecord(db, entity, ct);
+            await db.SaveChangesAsync(ct);
+        }
+
         // Refreshes are trimmed on their own, shorter, leash: clicking Refresh a lot must not push
         // the record of a deleted branch or an agent update out of the audit trail.
         var keep = isRefresh ? KeepRefreshes : Math.Max(50, Options.KeepLast);
@@ -329,6 +353,7 @@ public sealed class ActionQueue(
             await db.AgentActions.Where(a => a.Id <= oldest).Where(OfSort(isRefresh)).ExecuteDeleteAsync(ct);
         }
 
+        await transaction.CommitAsync(ct);
         logger.LogInformation("Action {Id} queued for {Machine} by {User}: {Command}", entity.Id, entity.MachineId, entity.QueuedBy, entity.CommandLine);
         notifier.Notify(DashboardChange.Actions);
         signals.Pulse(entity.MachineId); // wakes the agent's long poll, if it has one open
@@ -475,6 +500,10 @@ public sealed class ActionQueue(
         var output = AgentActions.Truncate(result.Output);
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
+
+        // The result, the tombstone it settles and the T3 records it settles are one write: never a finished
+        // action whose thread still says it is on its way.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var late = await db.AgentActions.AsNoTracking()
             .AnyAsync(a => a.Id == id && a.MachineId == owner && a.Status == AgentActionStatus.Failed && a.LeaseExpiredAt != null, ct);
         var updated = await db.AgentActions
@@ -493,6 +522,7 @@ public sealed class ActionQueue(
 
         await SettleTombstonesAsync(db, id, result, now, ct);
         await T3.T3Settlement.SettleAsync(db, id, result.Succeeded, result.Thread, output, now, ct);
+        await transaction.CommitAsync(ct);
         logger.LogInformation("Action {Id} on {Machine} {Status} (exit {Exit}){Late}", id, owner, status, result.ExitCode, late ? ", reported after its lease ran out" : "");
         notifier.Notify(DashboardChange.Actions);
         return true;
@@ -513,6 +543,9 @@ public sealed class ActionQueue(
         }));
 
         await using var db = await dbFactory.CreateDbContextAsync(ct);
+
+        // Each status change and what it settles (tombstones, T3 records) are written together.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var open = await db.AgentActions.AsNoTracking()
             .Where(a => a.Status == AgentActionStatus.Queued || a.Status == AgentActionStatus.Claimed)
             .ToListAsync(ct);
@@ -558,6 +591,7 @@ public sealed class ActionQueue(
         }
 
         changed += await ConfirmUnreportedRemovalsAsync(db, now, ct);
+        await transaction.CommitAsync(ct);
 
         if (changed > 0)
         {
@@ -575,7 +609,7 @@ public sealed class ActionQueue(
     /// A removal or archive whose result never arrived, on a machine that has scanned since and no longer reports the
     /// folder: it was moved to the trash, so its tombstone is confirmed and the project can be cloned back. One whose
     /// folder is still there stays unconfirmed (the agent may still be running it, or report late); the daily
-    /// maintenance drops it after a day.
+    /// pruning drops it a week later (<see cref="HubPruning"/>).
     /// </summary>
     private async Task<int> ConfirmUnreportedRemovalsAsync(DevDashDbContext db, DateTimeOffset now, CancellationToken ct)
     {

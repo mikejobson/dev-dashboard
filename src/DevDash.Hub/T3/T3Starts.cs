@@ -92,62 +92,67 @@ public sealed class T3Starts(IDbContextFactory<DevDashDbContext> dbFactory, Acti
         }
 
         var action = AgentAction.StartT3Thread(request.RepoPath, request.Prompt, request.Title, request.WorktreeBase, request.NewBranch);
-        var queued = await queue.QueueAsync(machine.MachineId, action, queuedBy, ct: ct);
-        if (queued.Action is not { } entity)
-        {
-            return new T3StartOutcome(null, queued.Error);
-        }
-
         var now = time.GetUtcNow();
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var row = await db.T3Threads.FirstOrDefaultAsync(t => t.ActionId == entity.Id, ct);
-        if (row is null)
-        {
-            row = new T3ThreadEntity
-            {
-                ActionId = entity.Id,
-                MachineId = machine.MachineId,
-                MachineName = machine.Machine.Hostname,
-                RepoKey = request.RepoKey,
-                RepoPath = request.RepoPath,
-                Title = request.Title,
-                Branch = request.NewBranch,
-                WorktreeBase = request.WorktreeBase,
-                Origin = request.Origin,
-                IssueNumber = request.Issue?.Number,
-                Status = T3StartStatus.Queued,
-                QueuedBy = entity.QueuedBy,
-                QueuedAt = now,
-            };
-            db.T3Threads.Add(row);
-        }
+        T3ThreadEntity? row = null;
 
-        if (request.Issue is { } forIssue)
+        // Recorded in the same transaction as the action itself: the agent cannot claim it, or report on it,
+        // before its thread record (and its issue's) exist, and a failure leaves no half of it behind.
+        async Task RecordAsync(DevDashDbContext db, AgentActionEntity entity, CancellationToken ct)
         {
-            var repo = forIssue.RepoKey.ToLowerInvariant();
-            // A decision the label trigger recorded (pending, needs a manual start) becomes this start.
-            var decided = await db.IssueThreads
-                .Where(t => t.Repo == repo && t.Number == forIssue.Number && t.ActionId == null)
-                .OrderByDescending(t => t.Id)
-                .FirstOrDefaultAsync(ct);
-            if (!await db.IssueThreads.AnyAsync(t => t.ActionId == entity.Id, ct))
+            row = await db.T3Threads.FirstOrDefaultAsync(t => t.ActionId == entity.Id, ct);
+            if (row is null)
             {
-                var link = decided ?? new IssueThreadEntity { Repo = repo, Number = forIssue.Number, CreatedAt = now };
-                link.MachineId = machine.MachineId;
-                link.ActionId = entity.Id;
-                link.Status = IssueThreadStatus.Queued;
-                link.Reason = null;
-                link.StartedBy = request.Automatic ? IssueThreadEntity.Auto : IssueThreadEntity.Manual;
-                link.By = entity.QueuedBy;
-                link.UpdatedAt = now;
-                if (decided is null)
+                row = new T3ThreadEntity
                 {
-                    db.IssueThreads.Add(link);
+                    ActionId = entity.Id,
+                    MachineId = machine.MachineId,
+                    MachineName = machine.Machine.Hostname,
+                    RepoKey = request.RepoKey,
+                    RepoPath = request.RepoPath,
+                    Title = request.Title,
+                    Branch = request.NewBranch,
+                    WorktreeBase = request.WorktreeBase,
+                    Origin = request.Origin,
+                    IssueNumber = request.Issue?.Number,
+                    Status = T3StartStatus.Queued,
+                    QueuedBy = entity.QueuedBy,
+                    QueuedAt = now,
+                };
+                db.T3Threads.Add(row);
+            }
+
+            if (request.Issue is { } forIssue)
+            {
+                var repo = forIssue.RepoKey.ToLowerInvariant();
+                // A decision the label trigger recorded (pending, needs a manual start) becomes this start.
+                var decided = await db.IssueThreads
+                    .Where(t => t.Repo == repo && t.Number == forIssue.Number && t.ActionId == null)
+                    .OrderByDescending(t => t.Id)
+                    .FirstOrDefaultAsync(ct);
+                if (!await db.IssueThreads.AnyAsync(t => t.ActionId == entity.Id, ct))
+                {
+                    var link = decided ?? new IssueThreadEntity { Repo = repo, Number = forIssue.Number, CreatedAt = now };
+                    link.MachineId = machine.MachineId;
+                    link.ActionId = entity.Id;
+                    link.Status = IssueThreadStatus.Queued;
+                    link.Reason = null;
+                    link.StartedBy = request.Automatic ? IssueThreadEntity.Auto : IssueThreadEntity.Manual;
+                    link.By = entity.QueuedBy;
+                    link.UpdatedAt = now;
+                    if (decided is null)
+                    {
+                        db.IssueThreads.Add(link);
+                    }
                 }
             }
         }
 
-        await db.SaveChangesAsync(ct);
+        var queued = await queue.QueueAsync(machine.MachineId, action, queuedBy, finding: null, RecordAsync, ct);
+        if (queued.Action is null || row is null)
+        {
+            return new T3StartOutcome(null, queued.Error);
+        }
+
         notifier.Notify(DashboardChange.Actions);
         return new T3StartOutcome(row, null);
     }

@@ -276,6 +276,13 @@ public sealed class AgentWorker : BackgroundService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Scan failed");
+
+            // Say so on the dashboard, not just by going quiet: the last snapshot again, with this error in its health.
+            if (_scanner.RecordFailure(ex.Message, _last) is { } reported)
+            {
+                _last = reported;
+                await PushAsync(reported, ct).ConfigureAwait(false);
+            }
         }
     }
 
@@ -451,10 +458,17 @@ public sealed class AgentWorker : BackgroundService
         return fresh with { T3 = old.T3, Children = children };
     }
 
-    private static bool SameEntry(DevEntry? a, DevEntry? b) =>
+    /// <summary>True when the hub would show the two the same. How long each took to scan does not count.</summary>
+    internal static bool SameEntry(DevEntry? a, DevEntry? b) =>
         a is null || b is null
             ? a is null && b is null
-            : System.Text.Json.JsonSerializer.Serialize(a, SnapshotSchema.JsonOptions) == System.Text.Json.JsonSerializer.Serialize(b, SnapshotSchema.JsonOptions);
+            : System.Text.Json.JsonSerializer.Serialize(WithoutTiming(a), SnapshotSchema.JsonOptions) == System.Text.Json.JsonSerializer.Serialize(WithoutTiming(b), SnapshotSchema.JsonOptions);
+
+    private static DevEntry WithoutTiming(DevEntry entry) => entry with
+    {
+        ScanMs = null,
+        Children = entry.Children.Count == 0 ? entry.Children : entry.Children.Select(WithoutTiming).ToList(),
+    };
 
     /// <summary>What a refresh of one entry is reported as. A fetch that failed is a failure: the remote-tracking branches are not current.</summary>
     private static Actions.RefreshOutcome Describe(string name, DevEntry? entry, Git.ForcedFetch? forced, long milliseconds)

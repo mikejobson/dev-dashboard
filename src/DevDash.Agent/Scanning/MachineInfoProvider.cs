@@ -16,8 +16,19 @@ public static class MachineInfoProvider
     public static async Task<MachineInfo> GetAsync(AgentOptions options, CancellationToken ct)
     {
         var hostname = Environment.MachineName;
-        var archive = Actions.ArchiveSetup.Describe(options);
-        var (tsName, tsIp) = await TailscaleAsync(ct).ConfigureAwait(false);
+        ArchiveInfo? archive;
+        using (ScanCost.Start("archive folder check"))
+        {
+            archive = Actions.ArchiveSetup.Describe(options);
+        }
+
+        (string? Name, string? Ip) tailscale;
+        using (ScanCost.Start("tailscale status"))
+        {
+            tailscale = await TailscaleAsync(ct).ConfigureAwait(false);
+        }
+
+        var (tsName, tsIp) = tailscale;
         return new MachineInfo
         {
             MachineId = string.IsNullOrWhiteSpace(options.MachineId) ? hostname.ToLowerInvariant() : options.MachineId.Trim(),

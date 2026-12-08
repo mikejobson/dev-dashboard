@@ -136,12 +136,16 @@ public sealed class GitRunner
     /// <c>pre-push</c> hook (Git LFS uploading its objects, say) has to run for the push to be right.</param>
     internal async Task<GitResult> ExecuteAsync(string workingDirectory, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct, bool runHooks = false)
     {
+        // Timing hook for the scan's cost summary (§29): a no-op outside a scan. Includes the config check below.
+        using var cost = Scanning.ScanCost.Start(Scanning.ScanCost.GitName(args));
         if (await RefusalAsync(workingDirectory, Command(args), timeout, ct).ConfigureAwait(false) is { } refusal)
         {
             return new GitResult(-1, "", refusal, false);
         }
 
-        return await StartAsync(workingDirectory, [.. runHooks ? Hardening[2..] : Hardening, .. args], timeout, ct).ConfigureAwait(false);
+        var result = await StartAsync(workingDirectory, [.. runHooks ? Hardening[2..] : Hardening, .. args], timeout, ct).ConfigureAwait(false);
+        cost?.Finish(result.TimedOut);
+        return result;
     }
 
     /// <summary>The git command in an argument list: the first argument that is not a global option (or a <c>-c</c> value).</summary>

@@ -214,6 +214,15 @@ public sealed class CatchUpBoard(ActionBoard actions, TimeProvider time)
         return string.Join(", ", parts);
     }
 
+    /// <summary>For the header button, where there is little room: "Updating 1/3", "Updated 3/3", "Updated 2/3, 1 failed".</summary>
+    public static string Short(IReadOnlyList<CatchUpProgress> progress)
+    {
+        var done = progress.Count(p => p.Class == "ok");
+        var failed = progress.Count(p => p.Finished && p.Class == "danger");
+        var text = $"{(progress.Any(p => p.Pending) ? "Updating" : "Updated")} {done}/{progress.Count}";
+        return failed > 0 ? $"{text}, {failed} failed" : text;
+    }
+
     private static string Ordinal(int n) => (n % 100) switch
     {
         11 or 12 or 13 => $"{n}th",

@@ -9,7 +9,7 @@
     {
         var progress = Batches.Progress(batch);
         <button type="button" class="chip-btn xm-batch @(progress.Any(p => p.Pending) ? "info" : progress.Any(p => p.Class == "danger") ? "danger" : "ok")"
-                title="Show each repo's result" @onclick="Open">@(progress.Any(p => p.Pending) ? $"Updating: {CatchUpBoard.Summary(progress)}" : $"Updated: {CatchUpBoard.Summary(progress)}")</button>
+                title="@CatchUpBoard.Summary(progress). Show each repo's result." @onclick="Open">@CatchUpBoard.Short(progress)</button>
     }
     else if (Plan.Items.Count > 0)
     {

@@ -1040,10 +1040,10 @@ a.chip.tag:hover { text-decoration: none; outline: 1px solid var(--accent); }
 .xm-chips { margin-top: 4px; }
 /* A machine that has not reported recently: its column says so in words and is muted. */
 .local-table th.xm-head { white-space: normal; }
-.xm-seen { font-size: 11.5px; font-weight: 400; color: var(--warn); margin-top: 2px; }
+.xm-seen { font-size: 11.5px; font-weight: 400; color: var(--warn); margin-top: 2px; text-transform: none; letter-spacing: normal; }
 .local-table th.machine-offline > a, .local-table th.machine-offline > span { opacity: .7; }
 .local-table td.machine-offline > div { opacity: .6; }
-.xm-head-action { margin-top: 4px; font-weight: 400; }
+.xm-head-action { margin-top: 4px; font-weight: 400; max-width: 160px; text-transform: none; letter-spacing: normal; }
 .xm-head-action button.run, .xm-head-action .chip-btn { font-size: 11.5px; padding: 2px 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .xm-head-action .chip-btn.info { color: var(--accent); background: var(--info-bg); }
 .xm-head-action .chip-btn.ok { color: var(--ok); }
@@ -1051,7 +1051,8 @@ a.chip.tag:hover { text-decoration: none; outline: 1px solid var(--accent); }
 .xm-behind { padding: 0; font-size: 11.5px; }
 /* A sticky header cell is its own stacking context: lift the one whose dialog is open above its neighbours. */
 .local-table th:has(.modal-backdrop) { z-index: 950; overflow: visible; }
-.modal.xm-modal { text-align: left; font-weight: 400; white-space: normal; }
+/* The dialog sits inside a header cell: undo the header's small capitals and muted colour. */
+.modal.xm-modal { text-align: left; font-weight: 400; white-space: normal; text-transform: none; letter-spacing: normal; font-size: 14px; color: var(--text); }
 .xm-list { list-style: none; margin: 8px 0; padding: 0; }
 .xm-list li { padding: 6px 0; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .xm-list li:last-child { border-bottom: 0; }

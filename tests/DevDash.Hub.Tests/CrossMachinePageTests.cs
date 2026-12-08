@@ -287,6 +287,7 @@ public class CrossMachinePageTests
         Assert.Equal(["next", "not queued", "waiting, 2nd in line"], progress.Select(p => p.Text).ToArray());
         Assert.Contains("no longer reports a repository at /dev/ledger", progress[1].Detail);
         Assert.Equal("0 of 3 done, 2 waiting, 1 failed", CatchUpBoard.Summary(progress));
+        Assert.Equal("Updating 0/3, 1 failed", CatchUpBoard.Short(progress));
 
         // One action per claim: the agent takes gadget's pull alone.
         var first = Assert.Single(await queue.ClaimAsync("beta"));
@@ -302,6 +303,7 @@ public class CrossMachinePageTests
         Assert.Equal(["done", "not queued", "failed"], progress.Select(p => p.Text).ToArray());
         Assert.Equal("Not a fast-forward any more", progress[2].Detail);
         Assert.Equal("1 of 3 done, 2 failed", CatchUpBoard.Summary(progress));
+        Assert.Equal("Updated 1/3, 2 failed", CatchUpBoard.Short(progress)); // the header button's few words
         Assert.All(await queue.RecentAsync(), a => Assert.Equal("me", a.QueuedBy)); // each one recorded with who asked
     }
 

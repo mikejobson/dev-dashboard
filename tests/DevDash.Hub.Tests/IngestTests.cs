@@ -114,6 +114,31 @@ public class IngestTests
     }
 
     [Fact]
+    public async Task A_hello_proves_the_key_works_and_binds_it_like_a_snapshot_does()
+    {
+        using var factory = new HubFactory();
+        var client = factory.CreateAgentClient(await factory.IssueKeyAsync());
+        static JsonContent Hello(string machine) => JsonContent.Create(new AgentHello { MachineId = machine, AgentVersion = "0.8.4" }, options: SnapshotSchema.JsonOptions);
+
+        var hello = await client.PostAsync("/api/v1/agents/hello", Hello("mac"));
+        Assert.Equal(HttpStatusCode.OK, hello.StatusCode);
+        var body = await hello.Content.ReadFromJsonAsync<IngestResponse>(SnapshotSchema.JsonOptions);
+        Assert.Equal("mac", body!.MachineId);
+
+        // It binds the key: another machine cannot then use it, for a hello or a snapshot.
+        Assert.Equal("mac", (await factory.Services.GetRequiredService<ApiKeyService>().ListAsync()).Single(k => k.Label == "test").MachineId);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync("/api/v1/agents/hello", Hello("someone-else"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(Endpoint, Body(HubFactory.Snapshot("someone-else")))).StatusCode);
+
+        // It stores no snapshot: the machine appears when its first scan arrives.
+        Assert.Empty(factory.Services.GetRequiredService<SnapshotStore>().Machines);
+
+        // No key, no hello; a hello with no machine is refused.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await factory.CreateClient().PostAsync("/api/v1/agents/hello", Hello("mac"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync("/api/v1/agents/hello", Hello(" "))).StatusCode);
+    }
+
+    [Fact]
     public async Task A_revoked_key_stops_working()
     {
         using var factory = new HubFactory();

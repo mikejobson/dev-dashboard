@@ -862,6 +862,17 @@ public sealed record FolderSummary
     public IReadOnlyList<string> SampleNames { get; init; } = [];
 }
 
+/// <summary>
+/// <c>POST /api/v1/agents/hello</c>: an agent saying it is up, with its key, without a scan. A version that has
+/// just updated itself confirms the update with it (hubs from 0.8.4; an older hub answers 404 and the agent
+/// pushes a snapshot instead).
+/// </summary>
+public sealed record AgentHello
+{
+    public required string MachineId { get; init; }
+    public string AgentVersion { get; init; } = "";
+}
+
 /// <summary>Response to a snapshot push.</summary>
 public sealed record IngestResponse
 {

@@ -22,6 +22,7 @@ public static class ApiEndpoints
 
         // ---- agents -----------------------------------------------------------------------------
         api.MapPost("/snapshots", IngestAsync).RequireAuthorization(AgentPolicy);
+        api.MapPost("/agents/hello", HelloAsync).RequireAuthorization(AgentPolicy);
 
         // Agent actions. An agent only ever sees, and can only report on, actions for the machine its key is bound to.
         api.MapPost("/actions/claim", ClaimActionsAsync).RequireAuthorization(AgentPolicy);
@@ -195,6 +196,26 @@ public static class ApiEndpoints
         return MachineOf(user) is { } machineId && await actions.CompleteAsync(machineId, id, result, ct)
             ? Results.NoContent()
             : Results.NotFound();
+    }
+
+    /// <summary>
+    /// An agent's key works and belongs to the machine it names: all a freshly updated agent needs to prove
+    /// before it is kept, without waiting for a full scan. Changes nothing but the key's last-used time.
+    /// </summary>
+    private static async Task<IResult> HelloAsync(AgentHello? hello, ClaimsPrincipal user, ApiKeyService keys, TimeProvider time, CancellationToken ct)
+    {
+        if (hello is null || string.IsNullOrWhiteSpace(hello.MachineId) || hello.MachineId.Length > MaxMachineIdLength)
+        {
+            return Results.Problem("The hello has no usable machine id.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        var keyId = int.Parse(user.FindFirstValue(AgentKeyAuthenticationHandler.KeyIdClaim)!, CultureInfo.InvariantCulture);
+        return await keys.BindAndTouchAsync(keyId, hello.MachineId, ct) switch
+        {
+            KeyBinding.Bound => Results.Json(new IngestResponse { MachineId = hello.MachineId, Entries = 0, ReceivedAt = time.GetUtcNow() }, SnapshotSchema.JsonOptions),
+            KeyBinding.Revoked => Results.Problem("This API key has been revoked.", statusCode: StatusCodes.Status403Forbidden),
+            _ => Results.Problem("This API key belongs to a different machine.", statusCode: StatusCodes.Status403Forbidden),
+        };
     }
 
     private static async Task<IResult> IngestAsync(MachineSnapshot? snapshot, ClaimsPrincipal user, SnapshotStore store, ApiKeyService keys, CancellationToken ct)

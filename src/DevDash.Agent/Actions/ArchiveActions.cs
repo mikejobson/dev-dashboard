@@ -261,7 +261,7 @@ public sealed class ArchiveActions(
             var moved = trash.Move(path);
             if (!moved.Ok)
             {
-                logger.LogWarning("Could not move {Path} to {Trash}: {Error}. The archive {Archive} is kept.", path, trash.Name, moved.Error);
+                logger.LogWarning("Could not move {Path} to {Trash}: {Error}. The archive {Archive} is kept.", path, trash.Name, moved.Error, archivePath);
                 return new ActionOutcome(false, 1, AgentActions.Truncate(
                     $"Archived {path} to {archivePath} and checked it ({manifest.FileCount:N0} files; SHA-256 {sha}), but could not move the folder to {trash.Name}: {moved.Error}\n"
                     + $"The archive and its manifest are kept, and can be restored from the dashboard. {path} was not removed: look at it before you remove it yourself. "

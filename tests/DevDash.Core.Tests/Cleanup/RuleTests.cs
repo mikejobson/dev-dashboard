@@ -437,23 +437,58 @@ public class UntouchedRepoRuleTests
             return with is null ? g : with(g);
         }), modifiedDaysAgo: 300);
 
-    [Fact]
-    public void A_clean_fully_pushed_repo_can_be_deleted()
+    private static GitState Checked(GitState g, SafetyFacts? facts = null) => g with
     {
-        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", Old("widget"), Repo("active")))));
+        Branches = g.Branches.Select(b => b with { OnRemote = true }).ToList(),
+        Safety = facts ?? new SafetyFacts { BranchesChecked = true, HeadOnRemote = true },
+    };
+
+    [Fact]
+    public void A_clean_fully_pushed_repo_points_to_the_safety_page_and_never_offers_a_delete()
+    {
+        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", Old("widget", g => Checked(g)), Repo("active")))));
 
         Assert.Equal("widget: untouched for 10 months", finding.Title);
-        Assert.Equal("rm -rf '/dev/widget'", Fix(finding).Command);
+        Assert.Empty(Fixes(finding));
+        Assert.DoesNotContain(finding.Commands, c => c.Command.Contains("rm ", StringComparison.Ordinal));
+        Assert.Contains("Safety page", finding.Explanation);
+        Assert.Contains("moves it to the trash", finding.Explanation);
+    }
+
+    [Theory]
+    [InlineData("ignored")] // .env and a local database: ignored, but not build output
+    [InlineData("tag")] // a tag that is on no remote
+    [InlineData("detached")] // commits on a detached HEAD
+    [InlineData("submodule")] // a submodule with unpushed commits
+    [InlineData("worktree")] // a linked worktree hangs off it
+    [InlineData("old-agent")] // no safety facts at all
+    public void Clean_and_pushed_is_not_enough_to_call_it_safe(string what)
+    {
+        var entry = Old("widget", g => what switch
+        {
+            "ignored" => Checked(g, new SafetyFacts { BranchesChecked = true, IgnoredFiles = [".env", "data.db"], IgnoredFileCount = 2 }),
+            "tag" => Checked(g, new SafetyFacts { BranchesChecked = true, TagCount = 1, LocalOnlyTags = ["v1"], LocalOnlyTagCount = 1, RemoteTagsCheckedAt = Now }),
+            "detached" => Checked(g, new SafetyFacts { BranchesChecked = true, HeadOnRemote = false }) with { Detached = true, Branch = null, HeadSha = new string('9', 40) },
+            "submodule" => Checked(g, new SafetyFacts { BranchesChecked = true, Submodules = [new SubmoduleInfo { Path = "lib", Initialized = true, Checked = true, Unpushed = true }] }),
+            "worktree" => Checked(g) with { Worktrees = [new WorktreeInfo { Path = "/dev/widget", Branch = "main" }, new WorktreeInfo { Path = "/dev/widget-wt", Branch = "feature" }] },
+            _ => g,
+        });
+
+        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", entry))));
+
+        Assert.Empty(Fixes(finding));
+        Assert.DoesNotContain("nothing here that exists only on this machine", finding.Explanation);
     }
 
     [Fact]
     public void Local_only_work_gets_a_check_command_instead_of_a_delete()
     {
-        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", Old("widget", g => g with { Unstaged = 1 })))));
+        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", Old("widget", g => Checked(g) with { Unstaged = 1 })))));
 
         Assert.Empty(Fixes(finding));
-        Assert.Contains("git -C '/dev/widget' status --short --branch", Inspects(finding));
-        Assert.Contains("local-only work", finding.Explanation);
+        Assert.Contains("git -C '/dev/widget' status --short --branch --untracked-files=all --ignored", Inspects(finding));
+        Assert.Contains("exists only here", finding.Explanation);
+        Assert.Contains("uncommitted change", finding.Explanation);
     }
 
     [Fact]

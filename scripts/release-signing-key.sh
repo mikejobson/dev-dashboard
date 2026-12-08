@@ -132,7 +132,7 @@ embedded_pem() { # <out file>
 # Puts the private key from the environment into a file only this user can read; removed on exit.
 private_key_from_env() {
   [ -n "${DEVDASH_RELEASE_SIGNING_KEY:-}" ] \
-    || fail "the $secret_name secret is not set. A release must be signed: see 'Signing key' in the README."
+    || fail "the $secret_name secret is not set. A release must be signed: see 'Signing key' in docs/releasing.md."
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' EXIT
   (umask 077 && printf '%s\n' "$DEVDASH_RELEASE_SIGNING_KEY" >"$work/private.pem")

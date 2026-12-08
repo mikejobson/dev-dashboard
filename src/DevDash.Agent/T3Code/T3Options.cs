@@ -37,6 +37,13 @@ public sealed class T3Options
     /// <summary>How long the answer to "is the CLI there, and which version" is kept before asking again.</summary>
     public int CheckIntervalMinutes { get; set; } = 30;
 
+    /// <summary>
+    /// How long a full scan takes "no T3 Code project matches" for an answer before asking about that repository again
+    /// (§29). Most repositories have no project, and each <c>thread list</c> costs about a second, far more on a busy
+    /// machine. A rescan of one entry (after an action, or asked from the dashboard) always asks. 0 asks every scan.
+    /// </summary>
+    public int NoProjectRecheckMinutes { get; set; } = 60;
+
     /// <summary>Most <c>thread show</c> calls in one scan. Threads past it are reported from the list alone and filled in on the next scan.</summary>
     public int MaxShowsPerScan { get; set; } = 30;
 

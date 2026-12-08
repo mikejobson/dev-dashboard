@@ -81,13 +81,17 @@ public sealed class RepoScanner
             }
         }
 
-        var branches = ForEachRefParser.Parse(
-            Required(await Run("for-each-ref", "--format=" + ForEachRefParser.Format, "refs/heads").ConfigureAwait(false), "the branches"));
+        // Every branch, remote-tracking ref and tag in one listing (§29): the branches, tags, remote branches, the
+        // graph's and heatmap's cache keys and origin/HEAD all come from it.
+        var refs = RefListing.Parse(Required(await Run(RefListing.Args).ConfigureAwait(false), "the branches"));
+        var branches = refs.Branches();
 
         // Default branch: what origin/HEAD points at, else a conventional local name.
         string? defaultBranch = null;
         string? mergeTarget = null;
-        var originHead = await Run("symbolic-ref", "--short", "refs/remotes/origin/HEAD").ConfigureAwait(false);
+        var originHead = refs.OriginHead() is { } listed
+            ? new GitResult(0, listed + "\n", "", false)
+            : await Run("symbolic-ref", "--short", "refs/remotes/origin/HEAD").ConfigureAwait(false);
         // origin/HEAD is the repository's to set, to anything: a target such as refs/heads/--output=x would
         // come back from --short as an option. Such a name is ignored, and names are passed as option values.
         if (originHead.Ok && originHead.StdOut.Trim() is { Length: > 0 } remoteHead && !remoteHead.StartsWith('-'))
@@ -115,7 +119,7 @@ public sealed class RepoScanner
 
         // The branch map may be drawn along another line than the default branch (develop, in git-flow).
         // "Merged" on the map then means merged into that line; cleanup keeps asking about the default branch.
-        var graphTrunk = await GraphTrunkAsync(args => Run(args), mergeTarget, defaultBranch).ConfigureAwait(false);
+        var graphTrunk = await GraphTrunkAsync(args => Run(args), mergeTarget, defaultBranch, refs).ConfigureAwait(false);
         if (graphTrunk is not null && graphTrunk != mergeTarget)
         {
             var merged = await Run("for-each-ref", "--merged=" + graphTrunk, "--format=%(refname:short)", "refs/heads").ConfigureAwait(false);
@@ -138,13 +142,14 @@ public sealed class RepoScanner
                 Remotes = remotes,
                 MayAskRemote = justFetched || (allowFetch && _options.CurrentValue.AutoFetch.Enabled),
                 Fetched = fetched,
+                Refs = refs,
             },
             timeout,
             ct).ConfigureAwait(false);
         branches = checkedBranches;
 
         // Branches whose unpushed commits are on the trunk under other names (squash merged, rebased).
-        branches = await _squash.DetectAsync(path, graphTrunk, branches, timeout, ct).ConfigureAwait(false);
+        branches = await _squash.DetectAsync(path, graphTrunk, branches, timeout, ct, graphTrunk is null ? null : refs.CommitOf("refs/remotes/" + graphTrunk)).ConfigureAwait(false);
 
         var worktrees = WorktreeListParser.Parse(Required(await Run("worktree", "list", "--porcelain").ConfigureAwait(false), "the worktrees"));
 
@@ -189,18 +194,26 @@ public sealed class RepoScanner
                 ],
                 HasRemotes = remotes.Count > 0,
                 SquashMergedTips = branches.Where(b => b.SquashMergedInto is not null).Select(b => b.Sha).ToList(),
+                RefText = refs.GraphText(),
             },
             timeout,
             ct).ConfigureAwait(false);
 
         // Commits per day for the heatmap. Cached against the refs, like the graph.
         var activity = _options.CurrentValue.Activity
-            ? await _activity.CollectAsync(path, commonDir, timeout, ct).ConfigureAwait(false)
+            ? await _activity.CollectAsync(path, commonDir, timeout, ct, refs.ActivityText()).ConfigureAwait(false)
             : null;
 
-        var (trackedAt, untrackedAt, recent) = NewestChange(path, status.Paths);
-        var remoteBranches = remotes.Count == 0 ? [] : await RemoteBranchesAsync(args => Run(args), remotes).ConfigureAwait(false);
+        DateTimeOffset? trackedAt, untrackedAt;
+        IReadOnlyList<RecentChange>? recent;
+        using (ScanCost.Start("changed files' times"))
+        {
+            (trackedAt, untrackedAt, recent) = NewestChange(path, status.Paths);
+        }
 
+        var remoteBranches = remotes.Count == 0 ? [] : refs.RemoteBranches(remotes);
+
+        var fetchHealth = _fetch.Health(commonDir, remotes.Count > 0);
         return new GitState
         {
             Branch = status.Branch,
@@ -222,7 +235,8 @@ public sealed class RepoScanner
             IsLinkedWorktree = isLinked,
             CommonDir = commonDir,
             MainWorktreePath = isLinked && worktrees.Count > 0 ? worktrees[0].Path : null,
-            LastFetchAt = FetchService.LastFetch(commonDir),
+            LastFetchAt = fetchHealth?.LastSuccessAt ?? FetchService.LastFetch(commonDir),
+            Fetch = fetchHealth,
             Remotes = remotes,
             Branches = branches,
             Worktrees = worktrees,
@@ -233,47 +247,6 @@ public sealed class RepoScanner
             RemoteBranches = remoteBranches,
         };
     }
-
-    /// <summary>
-    /// Every remote-tracking branch but <c>*/HEAD</c>, newest commit first, capped at
-    /// <see cref="RemoteBranchInfo.MaxCount"/>. One <c>for-each-ref</c>.
-    /// </summary>
-    internal static async Task<IReadOnlyList<RemoteBranchInfo>> RemoteBranchesAsync(Func<string[], Task<GitResult>> run, IReadOnlyList<RemoteInfo> remotes)
-    {
-        var listed = await run(["for-each-ref", "--sort=-committerdate", "--format=%(objectname)%1f%(refname)%1f%(committerdate:iso-strict)%1f%(symref)", "refs/remotes"]).ConfigureAwait(false);
-        if (!listed.Ok)
-        {
-            return [];
-        }
-
-        const string prefix = "refs/remotes/";
-        var names = remotes.Select(r => r.Name).Distinct(StringComparer.Ordinal).OrderByDescending(n => n.Length).ToList();
-        var result = new List<RemoteBranchInfo>();
-        foreach (var line in listed.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var f = line.TrimEnd('\r').Split(Sep);
-            if (f.Length != 4 || !CommitLogParser.IsSha(f[0]) || !f[1].StartsWith(prefix, StringComparison.Ordinal) || f[3].Length > 0 || f[1].EndsWith("/HEAD", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            var name = f[1][prefix.Length..];
-            result.Add(new RemoteBranchInfo
-            {
-                Name = name,
-                Remote = names.FirstOrDefault(r => name.StartsWith(r + "/", StringComparison.Ordinal)),
-                Sha = f[0],
-                Date = DateTimeOffset.TryParse(f[2], CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : null,
-            });
-            if (result.Count == RemoteBranchInfo.MaxCount)
-            {
-                break;
-            }
-        }
-
-        return result;
-    }
-
 
     /// <summary>
     /// The newest mtime of the changed tracked and untracked paths, and the few most recently written
@@ -332,7 +305,9 @@ public sealed class RepoScanner
     /// "off the main line". So when a develop branch exists and has newer commits than the default
     /// branch, it is the map's trunk instead. "Merged into default" for cleanup is not affected.
     /// </summary>
-    internal static async Task<string?> GraphTrunkAsync(Func<string[], Task<GitResult>> run, string? mergeTarget, string? defaultBranch)
+    /// <param name="refs">The repository's refs, when already listed: whether develop exists and its tip's time are read
+    /// from them instead of asking git again. A name the listing does not have as a commit is asked about as before.</param>
+    internal static async Task<string?> GraphTrunkAsync(Func<string[], Task<GitResult>> run, string? mergeTarget, string? defaultBranch, RefListing? refs = null)
     {
         if (mergeTarget is null || defaultBranch is "develop" or "development")
         {
@@ -345,13 +320,17 @@ public sealed class RepoScanner
         {
             var candidate = remote is null ? name : $"{remote}/{name}";
             var refName = remote is null ? $"refs/heads/{name}" : $"refs/remotes/{candidate}";
-            if (!(await run(["rev-parse", "--verify", "--quiet", refName]).ConfigureAwait(false)).Ok)
+            var exists = refs is not null
+                ? refs.Find(refName) is not null
+                : (await run(["rev-parse", "--verify", "--quiet", refName]).ConfigureAwait(false)).Ok;
+            if (!exists)
             {
                 continue;
             }
 
-            var mine = await TipTimeAsync(run, candidate).ConfigureAwait(false);
-            var theirs = await TipTimeAsync(run, mergeTarget).ConfigureAwait(false);
+            var mine = refs?.CommitTime(refName) ?? await TipTimeAsync(run, candidate).ConfigureAwait(false);
+            var mergeRef = remote is null ? $"refs/heads/{mergeTarget}" : $"refs/remotes/{mergeTarget}";
+            var theirs = refs?.CommitTime(mergeRef) ?? await TipTimeAsync(run, mergeTarget).ConfigureAwait(false);
             return mine is { } m && theirs is { } t && m > t ? candidate : mergeTarget;
         }
 

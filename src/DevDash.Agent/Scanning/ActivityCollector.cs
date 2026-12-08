@@ -33,14 +33,18 @@ public sealed class ActivityCollector(GitRunner git, TimeProvider? time = null)
     /// <summary>How many times <c>git log</c> has actually been run. For tests of the cache.</summary>
     public int LogRuns { get; private set; }
 
-    public async Task<CommitActivity?> CollectAsync(string path, string commonDir, TimeSpan timeout, CancellationToken ct)
+    /// <param name="refText">What <c>for-each-ref --format="%(objectname) %(refname)" refs/heads refs/remotes refs/tags</c> prints,
+    /// when the scan has it already (<see cref="RefListing.ActivityText"/>). Null: listed here.</param>
+    public async Task<CommitActivity?> CollectAsync(string path, string commonDir, TimeSpan timeout, CancellationToken ct, string? refText = null)
     {
         // A repository and its linked worktrees are scanned side by side: the first one reads the log, the rest reuse it.
         var gate = _locks.GetOrAdd(commonDir, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var refs = await git.RunAsync(path, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes", "refs/tags"], timeout, ct).ConfigureAwait(false);
+            var refs = refText is not null
+                ? new GitResult(0, refText, "", false)
+                : await git.RunAsync(path, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes", "refs/tags"], timeout, ct).ConfigureAwait(false);
             if (!refs.Ok)
             {
                 return null;

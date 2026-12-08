@@ -23,6 +23,12 @@ public sealed record GraphRequest
 
     /// <summary>Tips of the branches <see cref="SquashDetector"/> proved are on the trunk already: their unpushed commits are marked <see cref="GraphCommit.SquashMerged"/>.</summary>
     public IReadOnlyList<string> SquashMergedTips { get; init; } = [];
+
+    /// <summary>
+    /// What <c>for-each-ref --format=%(objectname)%1f%(refname)%1f%(refname:short) refs/heads refs/remotes</c>
+    /// prints, when the scan has it already (<see cref="RefListing.GraphText"/>). Null: listed here.
+    /// </summary>
+    public string? RefText { get; init; }
 }
 
 /// <summary>
@@ -94,7 +100,9 @@ public sealed class CommitGraphCollector(GitRunner git)
     {
         Task<GitResult> Run(IReadOnlyList<string> args) => git.RunAsync(path, args, timeout, ct);
 
-        var refList = await Run(["for-each-ref", "--format=%(objectname)%1f%(refname)%1f%(refname:short)", "refs/heads", "refs/remotes"]).ConfigureAwait(false);
+        var refList = request.RefText is { } text
+            ? new GitResult(0, text, "", false)
+            : await Run(["for-each-ref", "--format=%(objectname)%1f%(refname)%1f%(refname:short)", "refs/heads", "refs/remotes"]).ConfigureAwait(false);
         if (!refList.Ok)
         {
             return null;

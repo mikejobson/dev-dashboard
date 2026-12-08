@@ -234,9 +234,19 @@ public sealed class IssueWorker(
             return cached.Labeler;
         }
 
-        var labeler = await client.LatestLabelerAsync(issue.RepoKey, issue.Number, label, ct);
-        _labelers[key] = (issue.UpdatedAt, labeler);
-        return labeler;
+        // Only an answer is remembered. A lookup that failed is asked again next time, rather than leaving the issue
+        // waiting for a manual start until it next changes.
+        try
+        {
+            var labeler = await client.LatestLabelerAsync(issue.RepoKey, issue.Number, label, ct);
+            _labelers[key] = (issue.UpdatedAt, labeler);
+            return labeler;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or GitHubAuthException)
+        {
+            logger.LogDebug("Could not read the events of {Repo}#{Number}: {Error}", issue.Repo, issue.Number, ex.Message);
+            return null;
+        }
     }
 
     private async Task ApplyAsync(TrackedIssue issue, IssueSettings settings, IssueTriggerDecision decision, CancellationToken ct)
@@ -360,13 +370,30 @@ public sealed class IssueWorker(
             return;
         }
 
-        foreach (var row in rows.Where(r => r is { StartedBy: IssueThreadEntity.Auto, Status: IssueThreadStatus.Started, WriteBack: null, ActionId: not null }))
+        var waiting = rows.Where(r => r is { StartedBy: IssueThreadEntity.Auto, Status: IssueThreadStatus.Started, WriteBack: null, ActionId: not null }).ToList();
+        if (waiting.Count == 0)
         {
+            return;
+        }
+
+        // Only threads started since write-back was switched on: switching it on does not comment on every issue the
+        // trigger ever started. (Settings saved before 0.8.5 have no date, and keep writing back as they did.)
+        var queuedAt = settings.WriteBackSince is null ? null : await starts.QueuedAtAsync(waiting.Select(r => r.ActionId!.Value), ct);
+        foreach (var row in waiting)
+        {
+            if (settings.WriteBackSince is { } since && (!queuedAt!.TryGetValue(row.ActionId!.Value, out var queued) || queued < since))
+            {
+                continue;
+            }
+
             var notes = new List<string>();
             if (settings.CommentOnStart)
             {
                 var comment = await client.CommentAsync(row.Repo, row.Number, IssueSettings.StartedComment, ct);
                 notes.Add(comment.Ok ? "commented" : "could not comment: " + comment.Error);
+
+                // Recorded before the label is touched: if that fails, or the hub stops, the comment is not made twice.
+                await starts.RecordWriteBackAsync(row.ActionId!.Value, string.Join("; ", notes), ct);
             }
 
             if (settings.SwapLabel)

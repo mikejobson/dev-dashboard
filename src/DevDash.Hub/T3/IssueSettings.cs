@@ -37,6 +37,15 @@ public sealed class IssueSettings
 
     public string StartedLabel { get; set; } = "t3:started";
 
+    /// <summary>
+    /// When write-back (a comment or the label swap) was last switched on, set by <see cref="IssueSettingsStore"/>:
+    /// only threads queued since then are written back. Null for settings saved before 0.8.5.
+    /// </summary>
+    public DateTimeOffset? WriteBackSince { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool WritesBack => CommentOnStart || SwapLabel;
+
     public const string StartedComment = "Started a Claude thread for this issue.";
 
     public IssueRepoSetting? For(string repoKey) =>
@@ -110,6 +119,10 @@ public sealed class IssueSettingsStore(IDbContextFactory<DevDashDbContext> dbFac
     public async Task SaveAsync(IssueSettings settings, CancellationToken ct = default)
     {
         settings.Normalize();
+        var before = await GetAsync(ct);
+        settings.WriteBackSince = !settings.WritesBack ? null
+            : before.WritesBack ? before.WriteBackSince
+            : time.GetUtcNow();
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var row = await db.Cache.FirstOrDefaultAsync(c => c.Key == CacheKey, ct);
         if (row is null)

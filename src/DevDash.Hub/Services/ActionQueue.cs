@@ -582,7 +582,7 @@ public sealed class ActionQueue(
         if (expired.Count > 0)
         {
             await db.RemovedProjects.Where(r => expired.Contains(r.ActionId) && r.RemovedAt == null).ExecuteDeleteAsync(ct);
-            await T3.T3Settlement.FailAsync(db, expired, "The agent did not pick up the request in time, so no thread was started.", now, ct);
+            await T3.T3Settlement.FailAsync(db, expired, "The agent did not pick up the request in time, so no thread was started.", now, ct, expiredUnclaimed: true);
         }
 
         if (leaseFailed.Count > 0)

@@ -232,6 +232,16 @@ public sealed class T3Starts(IDbContextFactory<DevDashDbContext> dbFactory, Acti
     }
 
     /// <summary>Notes what the write-back to GitHub did on the issue's newest thread start.</summary>
+    /// <summary>When each of these actions' threads was queued, from the thread records.</summary>
+    public async Task<IReadOnlyDictionary<int, DateTimeOffset>> QueuedAtAsync(IEnumerable<int> actionIds, CancellationToken ct = default)
+    {
+        var ids = actionIds.ToList();
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        return (await db.T3Threads.AsNoTracking().Where(t => ids.Contains(t.ActionId)).Select(t => new { t.ActionId, t.QueuedAt }).ToListAsync(ct))
+            .GroupBy(t => t.ActionId)
+            .ToDictionary(g => g.Key, g => g.Min(t => t.QueuedAt));
+    }
+
     public async Task RecordWriteBackAsync(int actionId, string note, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);

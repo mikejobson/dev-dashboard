@@ -6,8 +6,8 @@
 #
 #   1. installs 9.9.0 into a temporary folder (with the install script, signature check included);
 #   2. runs `devdash-agent update` and checks the folder now holds 9.9.1, with 9.9.0 kept as .old;
-#   3. starts 9.9.1 as the agent with a hub that cannot be reached, and checks it puts 9.9.0 back
-#      by itself and exits with the "restart me" code;
+#   3. starts 9.9.1 as the agent with nothing listening and checks it waits, then with a hub that is up
+#      but refuses it, and checks it puts 9.9.0 back and exits 75;
 #   4. offers a release whose program does not run, one changed after signing, one signed by
 #      someone else, an unsigned one and a replayed one, and checks each is refused with nothing changed;
 #   5. updates again, by version number, starts that version as the agent against a real hub (built

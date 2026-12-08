@@ -184,8 +184,7 @@ public class DestructiveFixCommandTests
         Assert.Equal(
             ["git -C '/dev/widget' log --oneline -10 'squashed'", "git -C '/dev/widget' log --oneline 'main'..'squashed'"],
             Inspects(squashed));
-        Assert.Contains("-D", Fix(squashed).Command);
-        Assert.Null(Fix(squashed).Action); // a forced delete is never an agent action
+        Assert.Empty(Fixes(squashed)); // not proven merged: no forced delete, not even to copy
     }
 
     [Fact]
@@ -201,6 +200,7 @@ public class DestructiveFixCommandTests
         Assert.Contains("squash-merged", gone.Explanation);
         Assert.Contains("abcdef0", gone.Explanation);
         Assert.Null(Fix(gone).Action); // still a forced delete: git does not see it as merged
+        Assert.Contains("branch -D 'squashed'", Fix(gone).Command);
 
         Assert.Empty(new UnpushedCommitsRule().Evaluate(context)); // neither is reported as unpushed or "no upstream"
     }

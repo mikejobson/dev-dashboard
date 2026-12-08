@@ -228,7 +228,7 @@ public class GoneUpstreamRuleTests
     private readonly GoneUpstreamRule _rule = new();
 
     [Fact]
-    public void Merged_branches_get_a_safe_delete_and_unmerged_ones_a_forced_delete_with_a_warning()
+    public void Merged_branches_get_a_safe_delete_and_unproven_ones_no_delete_at_all()
     {
         var git = GitOf(with: g => g with
         {
@@ -249,9 +249,65 @@ public class GoneUpstreamRuleTests
         Assert.Equal(FindingSeverity.Low, merged.Severity);
 
         var squashed = findings.Single(f => f.Title == "widget: upstream gone for squashed");
-        Assert.Equal("git -C '/dev/widget' branch -D 'squashed'", Fix(squashed).Command);
+        Assert.Empty(Fixes(squashed));
+        Assert.DoesNotContain(squashed.Commands, c => c.Command.Contains("branch -D", StringComparison.Ordinal));
+        Assert.Contains("git -C '/dev/widget' log --oneline 'main'..'squashed'", Inspects(squashed));
         Assert.Equal(FindingSeverity.Medium, squashed.Severity);
-        Assert.Contains("check before", squashed.Explanation);
+        Assert.Contains("may exist only here", squashed.Explanation);
+
+        // Nothing from it reaches a copied script either.
+        var script = Assert.Single(CleanupScript.Build("Gone", findings, Now));
+        Assert.DoesNotContain("branch -D", script.Text);
+    }
+
+    [Fact]
+    public void A_proven_squash_merge_gets_a_forced_delete_pinned_to_the_scanned_tip()
+    {
+        var proven = Branch("squashed", "origin/squashed", gone: true, merged: false) with { SquashMergedInto = "abcdef0123456789abcdef0123456789abcdef01" };
+        var git = GitOf(with: g => g with { Branches = [Branch("main", "origin/main", merged: true, current: true), proven] });
+
+        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", Repo("widget", git)))));
+
+        Assert.Equal(
+            "[ \"$(git -C '/dev/widget' rev-parse --verify --quiet 'refs/heads/squashed')\" = 2222222222222222222222222222222222222222 ] && git -C '/dev/widget' branch -D 'squashed'",
+            Fix(finding).Command);
+        Assert.Null(Fix(finding).Action);
+    }
+
+    [Fact]
+    public void A_pinned_delete_does_nothing_once_the_branch_has_moved()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // the command is for a POSIX shell
+        }
+
+        using var repo = DevDash.Core.Tests.Agent.TempRepo.Create();
+        repo.Commit("a.txt", "one", "first");
+        repo.Git("branch", "feature");
+        var scanned = repo.Git("rev-parse", "refs/heads/feature").Trim();
+        repo.Git("checkout", "-q", "feature");
+        repo.Commit("b.txt", "two", "moved on");
+        repo.Git("checkout", "-q", "-");
+
+        var command = GoneUpstreamRule.PinnedForceDelete(repo.Path, Branch("feature") with { Sha = scanned });
+        RunShell(command);
+        Assert.Contains("feature", repo.Git("branch", "--list", "feature"));
+
+        command = GoneUpstreamRule.PinnedForceDelete(repo.Path, Branch("feature") with { Sha = repo.Git("rev-parse", "refs/heads/feature").Trim() });
+        RunShell(command);
+        Assert.DoesNotContain("feature", repo.Git("branch", "--list", "feature"));
+    }
+
+    private static void RunShell(string command)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add(command);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        process.StandardOutput.ReadToEnd();
+        process.StandardError.ReadToEnd();
+        process.WaitForExit();
     }
 
     [Fact]

@@ -21,9 +21,17 @@
                 Set <code>DEVDASH_ALLOWED_USERS</code> in the hub's <code>.env</code> to your Tailscale login(s) and restart the hub.
             </div>
         }
+        @if (_live.Error is { } refreshError)
+        {
+            <div class="banner warn refresh-failed" role="status">
+                Could not refresh this page at @_live.FailedAt?.ToLocalTime().ToString("HH:mm"): @refreshError
+                It still shows what was loaded before.
+                <button type="button" @onclick="RetryAsync">Try again</button>
+            </div>
+        }
         @* One failing handler or load shows this in place of the page, not "An unhandled error has occurred" for the whole tab. *@
         <ErrorBoundary @ref="_boundary">
-            <ChildContent>@Body</ChildContent>
+            <ChildContent><CascadingValue Value="_live" IsFixed="true">@Body</CascadingValue></ChildContent>
             <ErrorContent Context="error">
                 <div class="banner danger page-error" role="alert">
                     <strong>Something on this page failed.</strong> @error.Message
@@ -46,14 +54,37 @@
 
 @code {
     private ErrorBoundary? _boundary;
+    private readonly LiveStatus _live = new();
 
-    protected override void OnInitialized() => Nav.LocationChanged += OnLocationChanged;
+    protected override void OnInitialized()
+    {
+        Nav.LocationChanged += OnLocationChanged;
+        _live.Changed += OnLiveChanged;
+    }
 
     // Another page starts afresh: the error was this page's.
     private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) =>
-        _ = InvokeAsync(Recover);
+        _ = InvokeAsync(() =>
+        {
+            Recover();
+            _live.Clear();
+        });
+
+    private void OnLiveChanged() => _ = InvokeAsync(StateHasChanged);
 
     private void Recover() => _boundary?.Recover();
 
-    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
+    private async Task RetryAsync()
+    {
+        if (_live.Retry is { } retry)
+        {
+            await retry();
+        }
+    }
+
+    public void Dispose()
+    {
+        Nav.LocationChanged -= OnLocationChanged;
+        _live.Changed -= OnLiveChanged;
+    }
 }

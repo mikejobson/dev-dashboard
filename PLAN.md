@@ -1408,3 +1408,70 @@ A full review of the hub, the agent and CI (2026-11-20). What changed, and why:
 Not changed: copied cleanup scripts quote for POSIX shells only (pasting one into PowerShell is unsafe
 for hostile branch names); a repo's `.npmrc` still picks npm's registry for `npm audit`.
 
+
+## 26. Hub reliability and backup (0.8.5)
+
+A review of what happens when things go wrong: an agent that stops mid-action, a GitHub poll that half fails,
+an alert channel that is down for a day, a hub disk that dies. What changed:
+
+- **One action per claim, each with its own lease.** A claim hands out one action (or a batch of refreshes), and
+  every claim pushes back the expiry of what is still queued for that machine, so a long archive no longer makes
+  the actions behind it time out unclaimed. A claimed action that outruns its lease is marked failed
+  (`LeaseExpiredAt`, nullable), but a result that arrives later is still accepted and replaces the failure. A
+  removal whose result never came keeps its tombstone, unconfirmed, and is confirmed when the machine's next scan
+  no longer reports the folder (`ActionQueue.ExpireStaleAsync`, `ConfirmUnreportedRemovalsAsync`).
+- **The agent keeps undelivered results.** A result the hub did not take is written to
+  `devdash/agent-unreported.json` in the local application data folder (beside the size and dependency caches) and sent before the next claim (kept 7 days, at most 200);
+  a 404 drops it. The agent's loops catch everything but shutdown; the process exits 1 when a background loop
+  failed and 78 when `agent.json` cannot be read (with the reason on stderr and in the log), instead of 0.
+- **Hub background loops** (GitHub, releases, issues, expiry, alerts) catch everything but shutdown, and the
+  GitHub poll groups instead of `ToDictionary`, so a duplicate key cannot stop polling.
+- **A GitHub poll that partly fails keeps the previous answer** for each part that failed (each pull-request
+  relation, merged PRs, each issue relation, each owner's repositories, repository lookups) and lists them as
+  stale in a banner on the GitHub page. `FORBIDDEN` (an organisation's SSO or IP rules) is cached for 6 hours
+  like not-found, with one warning, instead of being asked every poll.
+- **Alerts never give up.** After the retry cap a failing alert is retried hourly; saving the alert settings or
+  a successful test send resets the attempts. A failed-action event that waited more than the 2-hour window is
+  still sent once. "T3 thread done" is an event, sent once. T3 alerts are not cleared while the machine says T3
+  Code is unavailable (its threads are missing from the snapshot then, which says nothing about them).
+- **Backups** (`Hub:Backup:Enabled` true, `Keep` 7, `Directory` default `backups` in the data directory). An
+  hourly `MaintenanceWorker` makes one backup per local day (retried hourly after a failure): a zip with the
+  database written by `VACUUM INTO`, the data-protection keys and `backup.json`. It also checkpoints the WAL
+  (`TRUNCATE`) every hour and runs the daily pruning. The Machines page lists backups for download
+  (`/backups/{name}`, exact names only), makes one on demand and shows free disk space. New alert triggers:
+  "Hub disk low" (under 2 GB free, adjustable) and "Hub backup failed" (last attempt failed, or none for two
+  days). `DevDash.Hub restore <zip>` restores with the hub stopped, checking the database first and moving the
+  current files to `before-restore-<time>`; see `docs/backup.md`, whose Docker procedure was tried end to end on
+  a hub run from source.
+- **Pruning** (`HubPruning`, daily): snoozes expired more than 7 days ago; dismissals older than 90 days of
+  findings that no longer exist; issue rows for issues known closed (in a repo read without error), after 30
+  days, or 180 when they started a thread; removed-project rows the list already hides, and unconfirmed ones
+  whose action finished more than 7 days ago.
+- **Transactions.** A T3 start writes its action, tombstone, thread record and issue record in one transaction
+  (`ActionQueue.QueueAsync` takes a callback for the caller's records), and the agent's long poll is woken only
+  after the commit. Completing an action and expiring actions settle their tombstones and T3 records in the same
+  transaction as the status change.
+- **Schema version.** `SchemaUpgrade.Version` (1) is stamped in `PRAGMA user_version`. The hub refuses to start
+  on a database from a newer hub, and on one missing a table or column it cannot add, with a message and exit
+  code 1. A test fails when the model changes without raising the version (`ModelHash`). WAL is switched on
+  explicitly.
+- **Issue threads.** An automatic start the agent never claimed goes back to pending and is started again; a
+  manual one stays failed. Only a successful lookup of who added the label is cached. Write-back applies only to
+  threads queued since it was switched on (`IssueSettings.WriteBackSince`; settings saved before 0.8.5 keep the
+  old behaviour), and the comment is recorded before the label is swapped.
+- **Lighter page loads.** The action-button lookup leaves out T3 starts (whose JSON holds the prompt) as well as
+  refreshes; finding decisions load three columns.
+
+Not changed: `src/DevDash.Agent/AgentWorker.cs` has the same catch gap as the other loops (an exception thrown
+while the host is not stopping ends the scan loop) but belongs to another piece of work. Restoring puts the
+database at `devdash.db` in the data directory, so a hub with a custom `ConnectionStrings:DevDash` must be
+restored by hand.
+
+**Tests.** `RemovalTests`, `ArchiveHubTests` and `RefreshTests` (leases, late results, tombstones);
+`ActionReportingTests` in Core (the journal, retries, 404s, exit codes); `BackgroundLoopTests`;
+`GitHubClientTests` (carried-forward parts, FORBIDDEN); `AlertEvaluationTests` and `AlertRecoveryTests`;
+`BackupTests` (a backup restored into a new hub whose agent key and alert secret still work, move-aside, broken
+backups, retention, retry, download, checkpoint, the daily pass, the two triggers); `PruningTests`;
+`QueueTransactionTests`; `SchemaVersionTests` (an older database upgraded and every table read, a newer one
+refused untouched, a missing NOT NULL column refused); `T3HubTests` (retry of an expired automatic start, failed
+labeler lookups, write-back since).

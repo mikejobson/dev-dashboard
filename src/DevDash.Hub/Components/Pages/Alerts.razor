@@ -65,7 +65,7 @@
                                 }
                                 else if (alert.Attempts >= AlertPlanner.MaxAttempts)
                                 {
-                                    <span class="chip danger" title="Every channel failed @alert.Attempts times. See the delivery log.">not delivered</span>
+                                    <span class="chip danger" title="Every channel failed @alert.Attempts times. It is tried again every hour, and at once after saving the settings or a test message that gets through. See the delivery log.">not delivered</span>
                                 }
                                 else if (alert.Attempts > 0)
                                 {
@@ -334,7 +334,8 @@
                 ? "Saved"
                 : $"Saved. The address changed, so the {string.Join(", ", cleared.Select(AlertSettings.SecretLabel))} saved for the old one {(cleared.Count == 1 ? "was" : "were")} removed: enter {(cleared.Count == 1 ? "it" : "them")} again.";
 
-            // What was waiting for a channel can go now.
+            // What was waiting for a channel can go now, however often it has failed before.
+            await AlertRuns.ResetAttemptsAsync();
             await AlertRuns.EvaluateAsync();
         });
     }

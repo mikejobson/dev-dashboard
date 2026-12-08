@@ -363,9 +363,28 @@ public static class AlertEvaluator
                     ExternalUrl = Fmt.SafeLink(prs.FirstOrDefault()?.Url) ?? Fmt.SafeLink(thread.Link),
                     Severity = AlertSeverity.Info,
                     RepoKey = row.RepoKey.Length > 0 ? row.RepoKey : null,
+                    // Sent once: a thread that is done stays done, whatever the snapshots say about it later.
+                    IsEvent = true,
                 };
             }
         }
+    }
+
+    /// <summary>
+    /// The T3 alerts that must not clear now: those for threads started on a machine whose agent says T3 Code is
+    /// not answering (or no longer reports on T3 at all). Its threads are left out of the snapshot then, which says
+    /// nothing about whether they are still waiting or done; clearing would send the same alert again when T3 is back.
+    /// </summary>
+    public static IReadOnlySet<string> HeldT3Keys(AlertInputs inputs)
+    {
+        var silent = inputs.Machines
+            .Where(m => m.Machine.T3 is not { Available: true, Problem: null })
+            .Select(m => m.MachineId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return inputs.StartedThreads
+            .Where(t => t.ThreadId is not null && silent.Contains(t.MachineId))
+            .SelectMany(t => new[] { AlertCandidate.MakeKey(AlertTriggers.T3NeedsInput, t.ThreadId), AlertCandidate.MakeKey(AlertTriggers.T3Done, t.ThreadId) })
+            .ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>The daily digest: "3 repos at risk, 12 safe to remove, 4.2 GB".</summary>

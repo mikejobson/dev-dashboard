@@ -367,7 +367,7 @@ public class AlertEvaluationTests
     }
 
     [Fact]
-    public void An_alert_that_reached_no_channel_waits_longer_each_time_and_is_given_up_on()
+    public void An_alert_that_reached_no_channel_waits_longer_each_time_and_then_is_tried_hourly()
     {
         Assert.Equal(TimeSpan.FromMinutes(1), AlertPlanner.Backoff(1));
         Assert.Equal(TimeSpan.FromMinutes(4), AlertPlanner.Backoff(3));
@@ -380,12 +380,39 @@ public class AlertEvaluationTests
         Assert.True(Due(1, 1));
         Assert.False(Due(3, 3));
         Assert.True(Due(3, 4));
-        Assert.False(Due(AlertPlanner.MaxAttempts, 100000));
+        // Past the cap it is not given up on: once an hour, for as long as it is open, so a channel that was down
+        // for a morning still gets it.
+        Assert.False(Due(AlertPlanner.MaxAttempts, 59));
+        Assert.True(Due(AlertPlanner.MaxAttempts, 60));
+        Assert.True(Due(AlertPlanner.MaxAttempts + 40, 100000));
+        Assert.Equal(TimeSpan.FromHours(1), AlertPlanner.Backoff(AlertPlanner.MaxAttempts + 100));
 
         // A renotify that fails is retried on the same terms, not on every look.
         var renotify = new AlertOptions { RenotifyHours = 1 };
         Assert.Empty(AlertPlanner.Plan([Candidate("a")], [State("a", Now.AddHours(-2), attempts: 2, attempted: Now.AddMinutes(-1))], renotify, Now, quiet: false).Due);
         Assert.Single(AlertPlanner.Plan([Candidate("a")], [State("a", Now.AddHours(-2), attempts: 2, attempted: Now.AddMinutes(-2))], renotify, Now, quiet: false).Due);
+    }
+
+    [Fact]
+    public void The_digest_is_not_lost_for_good_after_many_failed_attempts()
+    {
+        var zone = TimeZoneInfo.Utc;
+        var options = new DigestTriggerOptions { Enabled = true, Time = "08:00" };
+        var failing = new AlertStateEntity { Key = AlertTriggers.Digest, Trigger = AlertTriggers.Digest, LastNotifiedAt = Now.AddDays(-3), Attempts = 40, LastAttemptAt = Now.AddMinutes(-61) };
+
+        Assert.True(AlertPlanner.DigestDue(options, failing, Now, zone));
+        failing.LastAttemptAt = Now.AddMinutes(-2);
+        Assert.False(AlertPlanner.DigestDue(options, failing, Now, zone)); // still waiting out the hour
+    }
+
+    [Fact]
+    public void An_open_alert_the_caller_says_to_keep_is_not_cleared()
+    {
+        var open = new[] { State("held", Now.AddHours(-1)), State("gone", Now.AddHours(-1)) };
+
+        var plan = AlertPlanner.Plan([], open, new AlertOptions(), Now, quiet: false, keep: new HashSet<string> { "held" });
+
+        Assert.Equal(["gone"], plan.Cleared);
     }
 
     [Fact]

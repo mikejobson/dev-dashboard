@@ -1,0 +1,195 @@
+@* "Bring up to date" for one machine (PLAN §31): every repo there whose checked-out branch can be
+   fast-forwarded to its upstream, as a list to untick from, then the same single fast-forward pulls the
+   per-repo Pull buttons queue, one after another. The confirmation follows ActionButton's dialog. *@
+@inject ActionBoard Board
+@inject CatchUpBoard Batches
+@inject IOptionsMonitor<HubOptions> Options
+<span class="act xm-catchup">
+    @if (Batch is { } batch)
+    {
+        var progress = Batches.Progress(batch);
+        <button type="button" class="chip-btn xm-batch @(progress.Any(p => p.Pending) ? "info" : progress.Any(p => p.Class == "danger") ? "danger" : "ok")"
+                title="Show each repo's result" @onclick="Open">@(progress.Any(p => p.Pending) ? $"Updating: {CatchUpBoard.Summary(progress)}" : $"Updated: {CatchUpBoard.Summary(progress)}")</button>
+    }
+    else if (Plan.Items.Count > 0)
+    {
+        <button type="button" class="run @(Unavailable ? "is-disabled" : "")" aria-disabled="@(Unavailable ? "true" : "false")" title="@Title" @onclick="Open">Bring up to date (@Plan.Items.Count)</button>
+    }
+    else if (Plan.Skipped.Count > 0)
+    {
+        <button type="button" class="link small xm-behind" title="Behind, but none can be fast-forwarded from here. Click for the reasons." @onclick="Open">@Plan.Skipped.Count behind, by hand</button>
+    }
+
+    @if (_open)
+    {
+        var machine = Machine.Machine.Hostname;
+        <div class="modal-backdrop" @onclick="Close">
+            <div class="modal xm-modal" role="dialog" aria-modal="true" aria-label="Bring @machine up to date" @onclick:stopPropagation="true">
+                @if (Batch is { } running)
+                {
+                    var progress = Batches.Progress(running);
+                    <h3>Bringing @machine up to date</h3>
+                    <p class="xm-summary">@CatchUpBoard.Summary(progress).</p>
+                    @if (progress.Any(p => p.Pending))
+                    {
+                        <p>The agent on @machine runs one action at a time: it takes the next pull when the one before has finished. Waiting pulls do not expire while it works through the list.</p>
+                    }
+                    <ul class="xm-list">
+                        @foreach (var p in progress)
+                        {
+                            <li>
+                                <span class="xm-name"><strong>@p.Item.Name</strong> <span class="chip branch">@p.Item.Branch</span></span>
+                                <span class="chip @p.Class">@p.Text</span>
+                                @if (p.Detail is { Length: > 0 } detail && p.Class != "ok")
+                                {
+                                    <div class="sub xm-detail">@detail</div>
+                                }
+                            </li>
+                        }
+                    </ul>
+                    <div class="modal-actions">
+                        @if (!progress.Any(p => p.Pending))
+                        {
+                            <button type="button" @onclick="Clear">Clear results</button>
+                        }
+                        <button type="button" class="primary" @onclick="Close">Close</button>
+                    </div>
+                }
+                else
+                {
+                    <h3>Bring @machine up to date?</h3>
+                    @if (Plan.Items.Count > 0)
+                    {
+                        <p>Fast-forwards the checked-out branch of each ticked repo to its upstream, with the same pull its own Pull button queues. Nothing is merged, rebased or forced: the agent fetches, checks each one again, and refuses anything that is no longer a plain fast-forward into a clean working tree.</p>
+                        <ul class="xm-list">
+                            @for (var i = 0; i < Plan.Items.Count; i++)
+                            {
+                                var item = Plan.Items[i];
+                                var id = "cu-" + _id + "-" + i;
+                                <li>
+                                    <input type="checkbox" id="@id" checked="@(!_unticked.Contains(item.Offer.RepoPath + "\n" + item.Branch))" @onchange="e => Toggle(item, e.Value is true)" />
+                                    <label for="@id" class="xm-name"><strong>@item.Name</strong> <span class="chip branch">@item.Branch</span> <span class="chip info">↓@item.Offer.Count from @item.Offer.Remote</span></label>
+                                    <div class="sub mono xm-detail" title="@AgentActions.CommandLine(item.Action)">@item.WorkingTree</div>
+                                </li>
+                            }
+                        </ul>
+                    }
+                    @if (Plan.Skipped.Count > 0)
+                    {
+                        <details class="fold xm-skipped" open="@(Plan.Items.Count == 0)">
+                            <summary><strong>Not included: @Plan.Skipped.Count</strong> <span class="muted small">behind, but not something to fast-forward from here</span></summary>
+                            <ul class="xm-list">
+                                @foreach (var skip in Plan.Skipped)
+                                {
+                                    <li>
+                                        <span class="xm-name"><strong>@skip.Name</strong> <span class="chip branch">@skip.Branch</span></span>
+                                        <div class="sub xm-detail">@skip.Reason</div>
+                                    </li>
+                                }
+                            </ul>
+                        </details>
+                    }
+                    @if (Plan.Items.Count > 0)
+                    {
+                        <p>Each pull is its own action, queued and recorded as by <strong>@_login</strong>. The agent takes one at a time, so they run one after another; the rest wait their turn. One the agent has not picked up within @Options.CurrentValue.Actions.ExpiryMinutes minutes of the last one it took expires and never runs.</p>
+                    }
+                    @if (_error is not null)
+                    {
+                        <div class="banner danger">@_error</div>
+                    }
+                    <div class="modal-actions">
+                        <button type="button" @onclick="Close">@(Plan.Items.Count > 0 ? "Cancel" : "Close")</button>
+                        @if (Plan.Items.Count > 0)
+                        {
+                            <button type="button" class="primary" disabled="@(_busy || Ticked.Count == 0 || Unavailable)" @onclick="ConfirmAsync">@PullLabel</button>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    }
+</span>
+
+@code {
+    [Parameter, EditorRequired] public MachineView Machine { get; set; } = default!;
+
+    [Parameter, EditorRequired] public CatchUpPlan Plan { get; set; } = CatchUpPlan.Empty;
+
+    private readonly string _id = Guid.NewGuid().ToString("N")[..6];
+    private readonly HashSet<string> _unticked = new(StringComparer.Ordinal);
+    private bool _open;
+    private bool _busy;
+    private string _login = "";
+    private string? _error;
+
+    // A batch whose results the hub has stopped showing (finished more than a quarter of an hour ago) gives way to the plan again.
+    private CatchUpBatch? Batch => Batches.For(Machine.MachineId) is { } batch && Batches.Progress(batch).Any(p => p.Text != "finished") ? batch : null;
+
+    private ActionAvailability Availability => Board.For(Machine, AgentActionKind.PullFastForward);
+
+    private bool Unavailable => !Availability.Available;
+
+    private string Title => Availability.WhyNot
+        ?? $"Fast-forward {Fmt.Count(Plan.Items.Count, "repo")} on {Machine.Machine.Hostname} whose checked-out branch is behind its upstream. You see the list and confirm first.";
+
+    private List<CatchUpItem> Ticked => Plan.Items.Where(i => !_unticked.Contains(i.Offer.RepoPath + "\n" + i.Branch)).ToList();
+
+    private string PullLabel => Ticked.Count == 1 ? "Pull 1 repo" : $"Pull {Ticked.Count} repos";
+
+    private void Toggle(CatchUpItem item, bool on)
+    {
+        var key = item.Offer.RepoPath + "\n" + item.Branch;
+        if (on) { _unticked.Remove(key); } else { _unticked.Add(key); }
+    }
+
+    private async Task Open()
+    {
+        if (Batch is null && Plan.Items.Count > 0 && Unavailable)
+        {
+            return;
+        }
+
+        _login = await Board.LoginAsync();
+        _error = null;
+        _open = true;
+    }
+
+    private void Close()
+    {
+        _open = false;
+        _error = null;
+    }
+
+    private void Clear()
+    {
+        Batches.Forget(Machine.MachineId);
+        _unticked.Clear();
+        _open = false;
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_busy || Unavailable)
+        {
+            return;
+        }
+
+        var ticked = Ticked;
+        if (ticked.Count == 0)
+        {
+            _error = "Nothing is ticked.";
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            // Each is queued on its own and validated as if its Pull button were clicked; a refusal is shown beside that repo.
+            await Batches.QueueAsync(Machine, ticked);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

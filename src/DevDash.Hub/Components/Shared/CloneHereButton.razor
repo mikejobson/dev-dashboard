@@ -1,0 +1,128 @@
+@* "Clone here" in a blank cell of the Local page (PLAN §31): a hosted repo another machine has, cloned
+   onto this one. The confirmation follows ActionButton's dialog; the folder can be changed before
+   confirming, and is checked against the machine's last report as it is typed. Only the typed Clone
+   action is ever sent, and the hub and the agent each check it again. *@
+@inject ActionBoard Board
+@inject IOptionsMonitor<HubOptions> Options
+<span class="act clone-here">
+    @if (!Status.InFlight && Status.Row is not { Status: AgentActionStatus.Succeeded })
+    {
+        <button type="button" class="run @(Blocked ? "is-disabled" : "")" aria-disabled="@(Blocked ? "true" : "false")" title="@Title" @onclick="AskAsync">Clone here</button>
+    }
+    @if (Status.Row is { } row)
+    {
+        <span class="chip @Status.Class" title="@StatusTitle(row)">@Status.Text</span>
+    }
+    @if (_asking)
+    {
+        var machine = Offer.Machine.Machine.Hostname;
+        var action = Offer.ActionFor(_path.Trim());
+        <div class="modal-backdrop" @onclick="Cancel">
+            <div class="modal" role="dialog" aria-modal="true" aria-label="Clone @Offer.Name onto @machine?" @onclick:stopPropagation="true">
+                <h3>Clone @Offer.Name onto @machine?</h3>
+                <dl class="kv">
+                    <dt>Machine</dt>
+                    <dd>@machine <span class="muted mono">@Offer.Machine.MachineId</span></dd>
+                    <dt>From</dt>
+                    <dd class="mono">@Offer.Remote.Url</dd>
+                    <dt><label for="@_inputId">Folder</label></dt>
+                    <dd>
+                        <input id="@_inputId" class="mono xm-path" type="text" spellcheck="false" autocomplete="off" @bind="_path" @bind:event="oninput" />
+                        @if (PathProblem is { } problem)
+                        {
+                            <div class="sub xm-problem" role="alert">@problem</div>
+                        }
+                        else
+                        {
+                            <div class="sub muted">A new folder inside one it scans (@string.Join(", ", Offer.Machine.Snapshot.Roots)). Nothing may be there yet.</div>
+                        }
+                    </dd>
+                </dl>
+                <p>The agent on @machine does the same as this, and nothing else:</p>
+                <div class="command"><code>@AgentActions.CommandLine(action)</code></div>
+                <p>@AgentActions.Safeguard(action) It clones only into a folder that does not exist yet, where it scans for repositories, and only from a URL it knows.</p>
+                <p>It is recorded as queued by <strong>@_login</strong>. If the agent has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes it expires and never runs. A large repository can take a while: the result shows here when the agent reports it.</p>
+                @if (_error is not null)
+                {
+                    <div class="banner danger">@_error</div>
+                }
+                <div class="modal-actions">
+                    <button type="button" @onclick="Cancel">Cancel</button>
+                    <button type="button" class="primary" disabled="@(_busy || PathProblem is not null)" @onclick="ConfirmAsync">Clone onto @machine</button>
+                </div>
+            </div>
+        </div>
+    }
+</span>
+
+@code {
+    [Parameter, EditorRequired] public CloneHereOffer Offer { get; set; } = default!;
+
+    private readonly string _inputId = "clone-path-" + Guid.NewGuid().ToString("N")[..8];
+    private bool _asking;
+    private bool _busy;
+    private string _login = "";
+    private string? _error;
+    private string _path = "";
+
+    /// <summary>The folder last queued from here, so its status still shows if it was not the proposed one.</summary>
+    private string? _queuedPath;
+
+    private ActionAvailability Availability => Board.For(Offer.Machine, AgentActionKind.Clone);
+
+    private ActionStatus Status => Board.StatusOf(Offer.Machine.MachineId, AgentActionKind.Clone, _queuedPath ?? Offer.Path);
+
+    private bool Blocked => !Availability.Available || Offer.Blocked is not null;
+
+    private string? PathProblem => CloneHere.PathProblem(Offer.Machine, _path.Trim());
+
+    private string Title => Availability.WhyNot ?? Offer.Blocked ?? $"Clone {Offer.Remote.Url} into {Offer.Path} on {Offer.Machine.Machine.Hostname}. You confirm first.";
+
+    private static string StatusTitle(AgentActionEntity row) =>
+        row.Status is AgentActionStatus.Failed or AgentActionStatus.Expired && !string.IsNullOrWhiteSpace(row.Output)
+            ? row.Output!
+            : $"Queued by {row.QueuedBy} at {Fmt.Date(row.QueuedAt)}";
+
+    private async Task AskAsync()
+    {
+        if (Blocked)
+        {
+            return;
+        }
+
+        _login = await Board.LoginAsync();
+        _path = Offer.Path;
+        _error = null;
+        _asking = true;
+    }
+
+    private void Cancel()
+    {
+        _asking = false;
+        _error = null;
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_busy || PathProblem is not null)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var path = _path.Trim();
+            _error = await Board.QueueAsync(Offer.Machine.MachineId, Offer.ActionFor(path));
+            if (_error is null)
+            {
+                _queuedPath = path;
+                _asking = false;
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

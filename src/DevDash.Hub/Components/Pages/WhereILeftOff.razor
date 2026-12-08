@@ -78,9 +78,15 @@
         ["quiet"] = quiet ? "1" : null,
     });
 
+    // What LoadAsync last loaded. The first load runs before this does; only a change of days, tag or quiet loads again.
+    private (int Days, string? Tag, bool Quiet)? _loadedFor;
+
+    /// <summary>How many times the page has loaded, for tests.</summary>
+    internal int Loads { get; private set; }
+
     protected override async Task OnParametersSetAsync()
     {
-        if (Loaded)
+        if (Loaded && _loadedFor != (ActiveDays, ActiveTag, Quiet))
         {
             await LoadAsync();
         }
@@ -88,6 +94,8 @@
 
     protected override async Task LoadAsync()
     {
+        _loadedFor = (ActiveDays, ActiveTag, Quiet);
+        Loads++;
         var rows = await Catalog.GetAsync();
         var notes = await Notes.GetAsync();
         await Actions.LoadAsync();

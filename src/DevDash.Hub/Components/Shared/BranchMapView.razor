@@ -335,14 +335,30 @@
 
     private int GraphWidth => Pad * 2 + Math.Max(0, _map.LaneCount - 1) * LaneWidth;
 
+    // What the map was last built from. The repo page draws again for reasons that do not change the map (a
+    // refresh counting, an action's chip), and building it is the costly part of drawing (PLAN.md §30).
+    private (IReadOnlyList<CloneView> Clones, IReadOnlyList<PullRequestInfo> Prs, IReadOnlyList<PullRequestInfo> Merged, string Machines)? _builtFrom;
+
+    /// <summary>How many times the map has been built, for tests.</summary>
+    internal int Builds { get; private set; }
+
     protected override void OnParametersSet()
     {
+        var inputs = (Clones, PullRequests, MergedPullRequests, string.Join("\n", Snapshots.Machines.Select(m => m.MachineId)));
+        if (_builtFrom is { } built && ReferenceEquals(built.Clones, inputs.Clones) && ReferenceEquals(built.Prs, inputs.PullRequests)
+            && ReferenceEquals(built.Merged, inputs.MergedPullRequests) && built.Machines == inputs.Item4)
+        {
+            return;
+        }
+
+        _builtFrom = inputs;
         _sync = SyncOffers.For(Clones);
         Rebuild();
     }
 
     private void Rebuild()
     {
+        Builds++;
         var options = new BranchMapOptions
         {
             HiddenSources = _hidden,

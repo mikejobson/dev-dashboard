@@ -164,6 +164,16 @@ public sealed class ServiceCli(ServiceEnvironment environment, IServiceManager m
             return 64;
         }
 
+        // Not fatal: the folder may be created (or a drive mounted) later, and the scanner skips it until then.
+        foreach (var root in AgentConfigWriter.Roots(config))
+        {
+            var path = AgentOptions.ExpandHome(root, environment.HomeDirectory);
+            if (!Directory.Exists(path))
+            {
+                error.WriteLine($"Warning: scan root {path} does not exist; the agent will skip it until it does.");
+            }
+        }
+
         var definition = manager.Definition;
         if (request.DryRun)
         {

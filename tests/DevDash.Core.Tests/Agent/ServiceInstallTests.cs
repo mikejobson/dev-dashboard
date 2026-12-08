@@ -216,6 +216,21 @@ public sealed class ServiceInstallTests : IDisposable
     }
 
     [Fact]
+    public async Task Install_warns_about_a_scan_root_that_does_not_exist_but_still_installs()
+    {
+        Directory.CreateDirectory(Path.Combine(_home, "Developer"));
+        var missing = Path.Combine(_home, "nowhere");
+
+        var exit = await Cli(Mac).InstallAsync(InstallRequest.Parse(["--hub-url", "https://hub", "--api-key", "k", "--root", "~/Developer", "--root", missing, "--no-start"]), CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        var warnings = _err.ToString();
+        Assert.Contains($"scan root {missing} does not exist", warnings);
+        Assert.DoesNotContain("Developer", warnings); // ~ is expanded against the install's home folder
+        Assert.True(File.Exists(Mac.ConfigFile));
+    }
+
+    [Fact]
     public async Task Install_needs_a_hub_url_and_a_key_the_first_time_only()
     {
         Assert.Equal(64, await Cli(Mac).InstallAsync(InstallRequest.Parse(["--api-key", "k"]), CancellationToken.None));

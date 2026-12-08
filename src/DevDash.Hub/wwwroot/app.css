@@ -280,7 +280,7 @@ button.run { color: var(--accent); border-color: var(--accent); background: var(
 button:disabled { opacity: .55; cursor: default; }
 
 /* ---- refresh ---- */
-.refresh { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
+.refresh { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .refresh-btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .refresh-icon { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .refresh-icon.spin { animation: refresh-spin .9s linear infinite; }
@@ -860,6 +860,13 @@ tr.worktree-child td.cell-main { padding-left: 22px; }
 
 /* ---- buttons that queue an agent action: remove, re-clone, clean, push, pull ---- */
 .act { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+/* Why a button cannot be used (WhyNot) and what an agent reported (OutputChip), written out on a click or tap:
+   a tooltip is out of reach on a phone and from the keyboard. */
+.why-not { display: block; flex-basis: 100%; margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--warn); color: var(--text); font-size: 12px; white-space: normal; overflow-wrap: anywhere; text-align: left; max-width: 40em; }
+button.chip-toggle { border: 1px solid transparent; font-family: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+button.chip-toggle:hover, button.chip-toggle[aria-expanded="true"] { border-color: currentColor; }
+.chip-output { flex-basis: 100%; margin-top: 4px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow-y: auto; text-align: left; }
+
 button.is-disabled { opacity: .5; cursor: default; }
 button.is-disabled:hover { border-color: var(--border); }
 button.run.is-disabled:hover { border-color: var(--accent); }
@@ -1047,4 +1054,12 @@ a.chip.tag:hover { text-decoration: none; outline: 1px solid var(--accent); }
 @media (forced-colors: active) {
     .chart-series polyline, .spark-svg polyline { stroke: CanvasText; }
     .chart-series .dot, .spark-svg circle { fill: CanvasText; }
+}
+
+/* Last, so it wins over the sizes above. Touch screens: no target smaller than a fingertip. Buttons were about 31 px high, chip buttons 22 px, compact icons 26 px. */
+@media (pointer: coarse) {
+    button, .btn, .seg-btn { min-height: 40px; }
+    .btn, .seg-btn { display: inline-flex; align-items: center; }
+    .chip-btn, a.chip-btn, button.chip-toggle { min-height: 32px; display: inline-flex; align-items: center; }
+    .refresh.compact .refresh-btn, .frow-actions button { min-width: 40px; justify-content: center; }
 }

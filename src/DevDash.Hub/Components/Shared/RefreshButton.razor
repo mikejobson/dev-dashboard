@@ -19,9 +19,17 @@
             <span>Refresh</span>
         }
     </button>
+    <WhyNot Text="@_whyNot" />
     @if (ShowStatus && Status.Phase != RefreshPhase.Idle)
     {
-        <span class="refresh-status small" role="status" title="@Status.Detail">@Status.Text</span>
+        @if (Status.Phase == RefreshPhase.Failed && !string.IsNullOrWhiteSpace(Status.Detail))
+        {
+            <OutputChip Class="danger refresh-status" Detail="@Status.Detail">@Status.Text</OutputChip>
+        }
+        else
+        {
+            <span class="refresh-status small" role="status" title="@Status.Detail">@Status.Text</span>
+        }
     }
 </span>
 
@@ -43,6 +51,7 @@
     [Parameter] public EventCallback OnRefresh { get; set; }
 
     private bool _busy;
+    private string? _whyNot;
 
     // aria-disabled, not disabled: a disabled button shows no tooltip in some browsers, and the tooltip is the explanation.
     private bool Blocked => !Availability.Available || Status.InFlight || _busy;
@@ -65,9 +74,12 @@
     {
         if (Blocked)
         {
+            // Not while one is on its way: the spinner says that. Otherwise the reason, beside the button.
+            _whyNot = !Availability.Available && _whyNot is null ? Title : null;
             return;
         }
 
+        _whyNot = null;
         _busy = true;
         try
         {

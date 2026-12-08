@@ -106,7 +106,7 @@ else
             }
             else if (_removable.Count > 0)
             {
-                <span class="muted small" title="@BulkWhyNot">Nothing can be removed from here right now.</span>
+                <span class="muted small">Nothing can be removed from here right now: @BulkWhyNot</span>
             }
         </span>
     </div>
@@ -154,7 +154,11 @@ else
                                 @if (!status.InFlight)
                                 {
                                     <button type="button" class="danger @(can.Available ? "" : "is-disabled")" aria-disabled="@(can.Available ? "false" : "true")"
-                                            title="@(can.WhyNot ?? RemoveTitle(row))" @onclick="() => AskAsync([row])">Remove</button>
+                                            title="@(can.WhyNot ?? RemoveTitle(row))" @onclick="() => RemoveClickedAsync(row, can)">Remove</button>
+                                    @if (_whyNot is { } whyNot && whyNot.Row == row)
+                                    {
+                                        <WhyNot Text="@whyNot.Text" />
+                                    }
                                 }
                                 @if (status.Row is { } action)
                                 {
@@ -425,6 +429,21 @@ else
         {
             _ticked.Remove(caveat);
         }
+    }
+
+    /// <summary>The reason a row's Remove cannot be used, written beside it after a click or tap (no tooltip on a phone).</summary>
+    private (SafetyRow Row, string Text)? _whyNot;
+
+    private async Task RemoveClickedAsync(SafetyRow row, ActionAvailability can)
+    {
+        if (!can.Available)
+        {
+            _whyNot = _whyNot?.Row == row ? null : (row, can.WhyNot ?? "This machine cannot remove projects from here.");
+            return;
+        }
+
+        _whyNot = null;
+        await AskAsync([row]);
     }
 
     private async Task AskAsync(IReadOnlyList<SafetyRow> rows)

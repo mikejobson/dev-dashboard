@@ -1,0 +1,10 @@
+@* Why a button cannot be used, written out beside it after a click or tap on it. The tooltip says the same, but a
+   phone has no hover and a keyboard user never sees one. Shown until the button is clicked again. *@
+@if (Text is not null)
+{
+    <span class="why-not" role="status">@Text</span>
+}
+
+@code {
+    [Parameter] public string? Text { get; set; }
+}

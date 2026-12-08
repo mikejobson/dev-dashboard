@@ -8,9 +8,10 @@
     {
         <button type="button" class="@Class @(Blocked ? "is-disabled" : "")" aria-disabled="@(Blocked ? "true" : "false")" title="@Title" @onclick="AskAsync">@Label</button>
     }
+    <WhyNot Text="@_whyNot" />
     @if (Status.Row is { } row)
     {
-        <span class="chip @Status.Class" title="@StatusTitle(row)">@Status.Text</span>
+        <OutputChip Class="@Status.Class" Detail="@FailureOutput(row)" Title="@StatusTitle(row)">@Status.Text</OutputChip>
     }
     @if (_asking)
     {
@@ -70,6 +71,7 @@
 
     private bool _asking;
     private bool _busy;
+    private string? _whyNot;
     private string _login = "";
     private string? _error;
 
@@ -84,6 +86,10 @@
 
     private string Title => Availability.WhyNot ?? BlockedBy ?? $"{What ?? AgentActions.Summary(Action)}. You confirm first.";
 
+    /// <summary>What the agent said when it failed or the action expired; opens beside the chip.</summary>
+    private static string? FailureOutput(AgentActionEntity row) =>
+        row.Status is AgentActionStatus.Failed or AgentActionStatus.Expired && !string.IsNullOrWhiteSpace(row.Output) ? row.Output : null;
+
     private static string StatusTitle(AgentActionEntity row) =>
         row.Status is AgentActionStatus.Failed or AgentActionStatus.Expired && !string.IsNullOrWhiteSpace(row.Output)
             ? row.Output!
@@ -93,8 +99,12 @@
     {
         if (Blocked)
         {
+            // Said beside the button: the tooltip alone is out of reach on a phone or from the keyboard.
+            _whyNot = _whyNot is null ? Availability.WhyNot ?? BlockedBy : null;
             return;
         }
+
+        _whyNot = null;
 
         _login = await Board.LoginAsync();
         _error = null;

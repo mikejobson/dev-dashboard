@@ -12,9 +12,10 @@
     {
         <span class="chip danger" role="alert">@_openError</span>
     }
+    <WhyNot Text="@_whyNot" />
     @if (_queued is { Status: T3StartStatus.Failed } failed)
     {
-        <span class="chip danger" title="@failed.Error">thread did not start on @failed.MachineName</span>
+        <OutputChip Class="danger" Detail="@failed.Error">thread did not start on @failed.MachineName</OutputChip>
     }
     else if (_queued is { } queued)
     {
@@ -139,7 +140,7 @@
     private const string OtherValue = "\u0000other";
 
     private bool _open, _busy, _otherBase, _preparing;
-    private string? _openError;
+    private string? _openError, _whyNot;
 
     /// <summary>On the button while the dialog's fields are built: an issue's comments are read from GitHub first.</summary>
     private string PreparingLabel => Prepare is null ? Label : "Reading the issue…";
@@ -192,10 +193,18 @@
     public async Task OpenAsync()
     {
         // A second click while GitHub is being asked does not start a second request.
-        if (Blocked || _preparing || _open)
+        if (Blocked)
+        {
+            _whyNot = _whyNot is null ? Tooltip : null;
+            return;
+        }
+
+        if (_preparing || _open)
         {
             return;
         }
+
+        _whyNot = null;
 
         _preparing = true;
         _openError = null;

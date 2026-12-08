@@ -6,6 +6,7 @@
     {
         <button type="button" class="run @(WhyNot is null ? "" : "is-disabled")" aria-disabled="@(WhyNot is null ? "false" : "true")" title="@(WhyNot ?? $"Unpack the archive on {Machine.Machine.Hostname}. You choose the folder and confirm first.")" @onclick="Ask">Restore</button>
     }
+    <WhyNot Text="@_whyNot" />
     @if (Status.Row is { } row)
     {
         <span class="chip @Status.Class" title="@(string.IsNullOrWhiteSpace(row.Output) ? $"Queued by {row.QueuedBy} at {Fmt.Date(row.QueuedAt)}" : row.Output)">restore @Status.Text</span>
@@ -62,6 +63,7 @@
     [Parameter, EditorRequired] public MachineView Machine { get; set; } = default!;
 
     private bool _asking;
+    private string? _whyNot;
     private bool _busy;
     private string _target = "";
     private string _login = "";
@@ -74,10 +76,13 @@
 
     private async Task Ask()
     {
-        if (WhyNot is not null)
+        if (WhyNot is { } why)
         {
+            _whyNot = _whyNot is null ? why : null;
             return;
         }
+
+        _whyNot = null;
 
         _login = await Board.LoginAsync();
         _error = null;

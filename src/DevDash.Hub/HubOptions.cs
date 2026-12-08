@@ -31,6 +31,9 @@ public sealed class HubOptions
     /// <summary>Repo tags, notes and pins (§20).</summary>
     public Services.RepoTagOptions Tags { get; set; } = new();
     public History.HistoryOptions History { get; set; } = new();
+
+    /// <summary>Daily backups of the database and the data-protection keys (§26, docs/backup.md).</summary>
+    public Backup.BackupOptions Backup { get; set; } = new();
 }
 
 /// <summary>Agent updates: knowing the latest release, and asking agents to move to it.</summary>

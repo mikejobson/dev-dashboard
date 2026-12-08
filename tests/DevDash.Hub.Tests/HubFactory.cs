@@ -22,6 +22,9 @@ public sealed class HubFactory : WebApplicationFactory<Program>
 
     public bool RequireLoopback { get; init; }
 
+    /// <summary>A database file to use instead of the in-memory one: a restored backup, or one in write-ahead-log mode on disk.</summary>
+    public string? DatabaseFile { get; init; }
+
     /// <summary>Replaces the hub's clock, for tests about expiry.</summary>
     public TimeProvider? Time { get; init; }
 
@@ -97,7 +100,7 @@ public sealed class HubFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
-        builder.UseSetting("ConnectionStrings:DevDash", _connectionString);
+        builder.UseSetting("ConnectionStrings:DevDash", DatabaseFile is null ? _connectionString : $"Data Source={DatabaseFile};Pooling=False");
         builder.UseSetting("GitHub:Enabled", "false");
         builder.UseSetting("Auth:RequireLoopback", RequireLoopback ? "true" : "false");
         foreach (var (key, value) in Settings)
@@ -117,6 +120,12 @@ public sealed class HubFactory : WebApplicationFactory<Program>
 
             // Tests evaluate alerts themselves, so the background worker cannot get there first.
             foreach (var worker in services.Where(d => d.ImplementationType == typeof(DevDash.Hub.Alerts.AlertWorker)).ToList())
+            {
+                services.Remove(worker);
+            }
+
+            // The same for housekeeping and backups: tests run a pass themselves.
+            foreach (var worker in services.Where(d => d.ImplementationType == typeof(DevDash.Hub.Backup.MaintenanceWorker)).ToList())
             {
                 services.Remove(worker);
             }

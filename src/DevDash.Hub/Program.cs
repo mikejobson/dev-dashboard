@@ -4,6 +4,7 @@ using DevDash.Hub;
 using DevDash.Hub.Alerts;
 using DevDash.Hub.Api;
 using DevDash.Hub.Auth;
+using DevDash.Hub.Backup;
 using DevDash.Hub.Components;
 using DevDash.Hub.Data;
 using DevDash.Hub.GitHub;
@@ -16,6 +17,14 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+
+// `restore <backup.zip>`, with the hub stopped: puts a backup back into the data directory and exits (docs/backup.md).
+if (args.Length > 0 && args[0] == BackupRestore.Command)
+{
+    var restore = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
+    var dataDirectory = HubPaths.DataDirectory(restore.Environment, restore.Configuration.GetSection(HubOptions.SectionName).Get<HubOptions>() ?? new HubOptions());
+    return BackupRestore.Run(args, dataDirectory, DateTimeOffset.UtcNow, Console.Out, Console.Error);
+}
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -90,6 +99,11 @@ builder.Services.AddSingleton<FindingsService>();
 builder.Services.AddSingleton<SafetyService>();
 builder.Services.AddSingleton<NavCounts>();
 builder.Services.AddSingleton<RepoNotes>();
+
+// ---- backups and housekeeping (§26) ---------------------------------------------------------------
+builder.Services.AddSingleton<BackupService>();
+builder.Services.AddSingleton<HubPruning>();
+builder.Services.AddHostedService<MaintenanceWorker>();
 
 // ---- GitHub -------------------------------------------------------------------------------------
 builder.Services.AddSingleton<IGitHubTokenProvider, GitHubTokenProvider>();
@@ -167,10 +181,17 @@ app.UseAntiforgery();
 
 app.MapStaticAssets().AllowAnonymous();
 app.MapDevDashApi();
+
+// A backup, for a signed-in browser user (the fallback policy): only a file the backups folder has, by its exact name.
+app.MapGet("/backups/{name}", (string name, BackupService backups) =>
+    backups.OpenRead(name) is { } stream
+        ? Results.File(stream, "application/zip", name)
+        : Results.NotFound());
 app.MapDevDashMcp();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
 app.Run();
+return 0;
 
 public partial class Program;

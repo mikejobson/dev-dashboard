@@ -28,6 +28,7 @@ public sealed class AlertService(
     FindingsService findings,
     GitHubStore github,
     RepoNotes notes,
+    Backup.BackupService backups,
     IDbContextFactory<DevDashDbContext> dbFactory,
     IOptionsMonitor<HubOptions> hub,
     DashboardNotifier notifier,
@@ -245,6 +246,9 @@ public sealed class AlertService(
             OpenKeys = openKeys,
             QuietRepos = (await notes.GetAsync(ct)).QuietKeys,
             RiskEpisodes = (await db.RiskEpisodes.AsNoTracking().ToListAsync(ct)).ToDictionary(e => (e.MachineId, e.Path)),
+            HubDisk = backups.Disk(),
+            Backup = backups.Status,
+            BackupsEnabled = backups.Options.Enabled,
         };
     }
 

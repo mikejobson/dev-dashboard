@@ -369,9 +369,12 @@ public sealed class DashboardTools(
     }
 
     [McpServerTool(Name = "safe_to_remove", Title = "Safe to remove", ReadOnly = true, Idempotent = true, OpenWorld = false)]
-    [Description("Working trees whose deletion would lose nothing: everything is pushed, nothing uncommitted, no stashes ('safe to remove'), " +
-                 "or only ignored files that are not build output ('safe with caveats', listed). Longest-untouched first, with the space each frees " +
-                 "and the total. Removing is NOT available over MCP; the user does it from the dashboard's Safety page.")]
+    [Description("Working trees the last scan judged removable: everything was pushed, nothing uncommitted, no stashes ('safe to remove'), " +
+                 "or only ignored files that are not build output ('safe with caveats', listed). Each row says when its machine was scanned, when the " +
+                 "repository was last fetched and whether the machine is online: the verdict is only as fresh as those. Longest-untouched first, " +
+                 "with the space each frees and the total. Removing is NOT available over MCP. The user removes from the dashboard's Safety page, and " +
+                 "the agent then fetches and checks the folder again before moving it to the trash. Never delete these folders by hand or with a " +
+                 "shell command: a scan can be out of date, and only the agent's re-check makes removal safe.")]
     public string SafeToRemove(
         [Description("Only this machine (hostname or machine id).")] string? machine = null,
         [Description("Most rows to return (default 100, max 200).")] int? limit = null)
@@ -384,10 +387,15 @@ public sealed class DashboardTools(
             total = rows.Count,
             totalFreed = Fmt.Size(rows.Sum(r => r.FreedBytes)),
             shown = Math.Min(take, rows.Count),
+            note = "As of each machine's last scan. Do not delete anything by hand: removal is done from the dashboard's Safety page, " +
+                   "where the agent fetches and checks again first and moves the folder to the trash.",
             candidates = rows.Take(take).Select(r => new
             {
                 project = r.RepoName,
                 machine = r.Machine.Machine.Hostname,
+                online = snapshots.IsOnline(r.Machine),
+                scannedAt = r.Machine.Snapshot.ScannedAt,
+                lastFetchAt = r.Entry.Git?.LastFetchAt,
                 path = r.Entry.Path,
                 verdict = SafetyView.VerdictLabel(r.Safety.Verdict),
                 freed = Fmt.Size(r.FreedBytes),

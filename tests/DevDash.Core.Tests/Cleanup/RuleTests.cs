@@ -94,8 +94,21 @@ public class StaleWorktreeRuleTests
         Assert.Contains("non-existent location", finding.Explanation);
     }
 
+    /// <summary>A linked worktree of /dev/widget as the agent scans it: clean, with the safety facts.</summary>
+    private static DevEntry Linked(string name, GitState main, string branch, Func<GitState, GitState>? with = null)
+    {
+        var git = main with
+        {
+            Branch = branch,
+            IsLinkedWorktree = true,
+            CommonDir = "/dev/widget/.git",
+            Safety = new SafetyFacts { BranchesChecked = true, HeadOnRemote = true },
+        };
+        return Repo(name, with is null ? git : with(git));
+    }
+
     [Fact]
-    public void Merged_gone_and_idle_worktrees_suggest_remove_and_fresh_ones_are_left_alone()
+    public void Merged_gone_and_idle_worktrees_are_reported_and_fresh_ones_are_left_alone()
     {
         var git = WithWorktrees(
             new WorktreeInfo { Path = "/wt/done", Branch = "done" },
@@ -107,24 +120,60 @@ public class StaleWorktreeRuleTests
         var findings = _rule.Evaluate(Context(Machine("mac", Repo("widget", git)))).ToList();
 
         Assert.Equal(3, findings.Count);
-        Assert.Contains(findings, f => f.Title == "Worktree for merged branch done" && Fix(f).Command == "git -C '/dev/widget' worktree remove '/wt/done'");
+        Assert.Contains(findings, f => f.Title == "Worktree for merged branch done");
         Assert.Contains(findings, f => f.Title == "Worktree for deleted branch deleted");
         Assert.Contains(findings, f => f.Title == "Idle worktree: /wt/old" && f.Explanation.Contains("90 days"));
+
+        // None of their folders was scanned, so nothing says what removing them would delete.
+        Assert.All(findings, f => Assert.Empty(Fixes(f)));
+        Assert.All(findings, f => Assert.Contains("has not scanned its folder", f.Explanation));
+    }
+
+    [Fact]
+    public void Only_a_worktree_whose_own_folder_is_plainly_safe_gets_a_remove_command()
+    {
+        var git = WithWorktrees(
+            new WorktreeInfo { Path = "/dev/widget-done", Branch = "done" },
+            new WorktreeInfo { Path = "/dev/widget-env", Branch = "done" },
+            new WorktreeInfo { Path = "/dev/widget-skip", Branch = "done" },
+            new WorktreeInfo { Path = "/dev/widget-old-agent", Branch = "done" });
+        var context = Context(Machine("mac",
+            Repo("widget", git),
+            Linked("widget-done", git, "done"),
+            Linked("widget-env", git, "done", g => g with { Safety = g.Safety! with { IgnoredFiles = [".env", "dev.db"], IgnoredFileCount = 2 } }),
+            Linked("widget-skip", git, "done", g => g with { Safety = g.Safety! with { UnwatchedFilesChecked = true, UnwatchedFiles = ["config.json"], UnwatchedFileCount = 1 } }),
+            Linked("widget-old-agent", git, "done", g => g with { Safety = null })));
+
+        var findings = _rule.Evaluate(context).ToDictionary(f => f.Commands.First().Command);
+
+        var done = findings["git -C '/dev/widget-done' status --short --branch --untracked-files=all"];
+        Assert.Equal("git -C '/dev/widget' worktree remove '/dev/widget-done'", Fix(done).Command);
+        Assert.Equal(AgentAction.RemoveWorktree("/dev/widget", "/dev/widget-done"), Fix(done).Action);
+
+        // git worktree remove would delete .env and dev.db without asking: the Safety page asks about each.
+        var env = findings["git -C '/dev/widget-env' status --short --branch --untracked-files=all"];
+        Assert.Empty(Fixes(env));
+        Assert.Contains("Safety page", env.Explanation);
+        Assert.Contains(".env", env.Explanation);
+        Assert.Contains("git -C '/dev/widget-env' status --short --ignored --untracked-files=all", Inspects(env));
+
+        Assert.Empty(Fixes(findings["git -C '/dev/widget-skip' status --short --branch --untracked-files=all"]));
+        Assert.Empty(Fixes(findings["git -C '/dev/widget-old-agent' status --short --branch --untracked-files=all"]));
     }
 
     [Fact]
     public void A_worktree_T3_Code_made_is_reported_but_left_to_T3_to_remove()
     {
         var git = WithWorktrees(
-            new WorktreeInfo { Path = "/home/me/.t3/worktrees/widget/t3-1a2b", Branch = "done", T3Owned = true },
-            new WorktreeInfo { Path = "/wt/done", Branch = "done" });
+            new WorktreeInfo { Path = "/dev/t3wt", Branch = "done", T3Owned = true },
+            new WorktreeInfo { Path = "/dev/widget-done", Branch = "done" });
 
-        var findings = _rule.Evaluate(Context(Machine("mac", Repo("widget", git)))).ToList();
+        var findings = _rule.Evaluate(Context(Machine("mac", Repo("widget", git), Linked("t3wt", git, "done"), Linked("widget-done", git, "done")))).ToList();
 
-        var t3 = Assert.Single(findings, f => f.Title.Contains("merged", StringComparison.Ordinal) && f.Commands.Any(c => c.Command.Contains(".t3", StringComparison.Ordinal)));
+        var t3 = Assert.Single(findings, f => f.Title.Contains("merged", StringComparison.Ordinal) && f.Commands.Any(c => c.Command.Contains("t3wt", StringComparison.Ordinal)));
         Assert.Null(Fix(t3).Action); // no Run button: the agent refuses it too
         Assert.Contains("archive the thread in T3 Code", t3.Explanation);
-        var mine = Assert.Single(findings, f => f.Commands.Any(c => c.Command.Contains("/wt/done", StringComparison.Ordinal)));
+        var mine = Assert.Single(findings, f => f.Commands.Any(c => c.Command.Contains("/dev/widget-done", StringComparison.Ordinal)));
         Assert.NotNull(Fix(mine).Action);
     }
 
@@ -228,7 +277,7 @@ public class GoneUpstreamRuleTests
     private readonly GoneUpstreamRule _rule = new();
 
     [Fact]
-    public void Merged_branches_get_a_safe_delete_and_unmerged_ones_a_forced_delete_with_a_warning()
+    public void Merged_branches_get_a_safe_delete_and_unproven_ones_no_delete_at_all()
     {
         var git = GitOf(with: g => g with
         {
@@ -249,9 +298,65 @@ public class GoneUpstreamRuleTests
         Assert.Equal(FindingSeverity.Low, merged.Severity);
 
         var squashed = findings.Single(f => f.Title == "widget: upstream gone for squashed");
-        Assert.Equal("git -C '/dev/widget' branch -D 'squashed'", Fix(squashed).Command);
+        Assert.Empty(Fixes(squashed));
+        Assert.DoesNotContain(squashed.Commands, c => c.Command.Contains("branch -D", StringComparison.Ordinal));
+        Assert.Contains("git -C '/dev/widget' log --oneline 'main'..'squashed'", Inspects(squashed));
         Assert.Equal(FindingSeverity.Medium, squashed.Severity);
-        Assert.Contains("check before", squashed.Explanation);
+        Assert.Contains("may exist only here", squashed.Explanation);
+
+        // Nothing from it reaches a copied script either.
+        var script = Assert.Single(CleanupScript.Build("Gone", findings, Now));
+        Assert.DoesNotContain("branch -D", script.Text);
+    }
+
+    [Fact]
+    public void A_proven_squash_merge_gets_a_forced_delete_pinned_to_the_scanned_tip()
+    {
+        var proven = Branch("squashed", "origin/squashed", gone: true, merged: false) with { SquashMergedInto = "abcdef0123456789abcdef0123456789abcdef01" };
+        var git = GitOf(with: g => g with { Branches = [Branch("main", "origin/main", merged: true, current: true), proven] });
+
+        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", Repo("widget", git)))));
+
+        Assert.Equal(
+            "[ \"$(git -C '/dev/widget' rev-parse --verify --quiet 'refs/heads/squashed')\" = 2222222222222222222222222222222222222222 ] && git -C '/dev/widget' branch -D 'squashed'",
+            Fix(finding).Command);
+        Assert.Null(Fix(finding).Action);
+    }
+
+    [Fact]
+    public void A_pinned_delete_does_nothing_once_the_branch_has_moved()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // the command is for a POSIX shell
+        }
+
+        using var repo = DevDash.Core.Tests.Agent.TempRepo.Create();
+        repo.Commit("a.txt", "one", "first");
+        repo.Git("branch", "feature");
+        var scanned = repo.Git("rev-parse", "refs/heads/feature").Trim();
+        repo.Git("checkout", "-q", "feature");
+        repo.Commit("b.txt", "two", "moved on");
+        repo.Git("checkout", "-q", "-");
+
+        var command = GoneUpstreamRule.PinnedForceDelete(repo.Path, Branch("feature") with { Sha = scanned });
+        RunShell(command);
+        Assert.Contains("feature", repo.Git("branch", "--list", "feature"));
+
+        command = GoneUpstreamRule.PinnedForceDelete(repo.Path, Branch("feature") with { Sha = repo.Git("rev-parse", "refs/heads/feature").Trim() });
+        RunShell(command);
+        Assert.DoesNotContain("feature", repo.Git("branch", "--list", "feature"));
+    }
+
+    private static void RunShell(string command)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add(command);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        process.StandardOutput.ReadToEnd();
+        process.StandardError.ReadToEnd();
+        process.WaitForExit();
     }
 
     [Fact]
@@ -437,23 +542,58 @@ public class UntouchedRepoRuleTests
             return with is null ? g : with(g);
         }), modifiedDaysAgo: 300);
 
-    [Fact]
-    public void A_clean_fully_pushed_repo_can_be_deleted()
+    private static GitState Checked(GitState g, SafetyFacts? facts = null) => g with
     {
-        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", Old("widget"), Repo("active")))));
+        Branches = g.Branches.Select(b => b with { OnRemote = true }).ToList(),
+        Safety = facts ?? new SafetyFacts { BranchesChecked = true, HeadOnRemote = true },
+    };
+
+    [Fact]
+    public void A_clean_fully_pushed_repo_points_to_the_safety_page_and_never_offers_a_delete()
+    {
+        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", Old("widget", g => Checked(g)), Repo("active")))));
 
         Assert.Equal("widget: untouched for 10 months", finding.Title);
-        Assert.Equal("rm -rf '/dev/widget'", Fix(finding).Command);
+        Assert.Empty(Fixes(finding));
+        Assert.DoesNotContain(finding.Commands, c => c.Command.Contains("rm ", StringComparison.Ordinal));
+        Assert.Contains("Safety page", finding.Explanation);
+        Assert.Contains("moves it to the trash", finding.Explanation);
+    }
+
+    [Theory]
+    [InlineData("ignored")] // .env and a local database: ignored, but not build output
+    [InlineData("tag")] // a tag that is on no remote
+    [InlineData("detached")] // commits on a detached HEAD
+    [InlineData("submodule")] // a submodule with unpushed commits
+    [InlineData("worktree")] // a linked worktree hangs off it
+    [InlineData("old-agent")] // no safety facts at all
+    public void Clean_and_pushed_is_not_enough_to_call_it_safe(string what)
+    {
+        var entry = Old("widget", g => what switch
+        {
+            "ignored" => Checked(g, new SafetyFacts { BranchesChecked = true, IgnoredFiles = [".env", "data.db"], IgnoredFileCount = 2 }),
+            "tag" => Checked(g, new SafetyFacts { BranchesChecked = true, TagCount = 1, LocalOnlyTags = ["v1"], LocalOnlyTagCount = 1, RemoteTagsCheckedAt = Now }),
+            "detached" => Checked(g, new SafetyFacts { BranchesChecked = true, HeadOnRemote = false }) with { Detached = true, Branch = null, HeadSha = new string('9', 40) },
+            "submodule" => Checked(g, new SafetyFacts { BranchesChecked = true, Submodules = [new SubmoduleInfo { Path = "lib", Initialized = true, Checked = true, Unpushed = true }] }),
+            "worktree" => Checked(g) with { Worktrees = [new WorktreeInfo { Path = "/dev/widget", Branch = "main" }, new WorktreeInfo { Path = "/dev/widget-wt", Branch = "feature" }] },
+            _ => g,
+        });
+
+        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", entry))));
+
+        Assert.Empty(Fixes(finding));
+        Assert.DoesNotContain("nothing here that exists only on this machine", finding.Explanation);
     }
 
     [Fact]
     public void Local_only_work_gets_a_check_command_instead_of_a_delete()
     {
-        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", Old("widget", g => g with { Unstaged = 1 })))));
+        var finding = Assert.Single(_rule.Evaluate(Context(Machine("mac", Old("widget", g => Checked(g) with { Unstaged = 1 })))));
 
         Assert.Empty(Fixes(finding));
-        Assert.Contains("git -C '/dev/widget' status --short --branch", Inspects(finding));
-        Assert.Contains("local-only work", finding.Explanation);
+        Assert.Contains("git -C '/dev/widget' status --short --branch --untracked-files=all --ignored", Inspects(finding));
+        Assert.Contains("exists only here", finding.Explanation);
+        Assert.Contains("uncommitted change", finding.Explanation);
     }
 
     [Fact]

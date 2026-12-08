@@ -406,6 +406,14 @@ public sealed record DevEntry
     public string? Error { get; init; }
 
     /// <summary>
+    /// Set when this scan could not read the repository (git failed or timed out, see <see cref="Error"/>) and
+    /// <see cref="Git"/> is the state from the last scan that could, taken at this time. Such state may be out
+    /// of date: the hub shows it as stale, never calls it safe to remove, and offers no fix from it. Null for
+    /// a fresh scan, and from agents before 0.8.4, which sent the folder as a plain folder instead.
+    /// </summary>
+    public DateTimeOffset? StaleSince { get; init; }
+
+    /// <summary>
     /// The tool versions the folder's own files ask for (<c>global.json</c>, <c>.nvmrc</c>,
     /// <c>.python-version</c>…). Null when it pins nothing, and from agents before 0.6.0.
     /// </summary>
@@ -690,6 +698,26 @@ public sealed record SafetyFacts
 
     /// <summary>Every submodule of the working tree, nested ones included.</summary>
     public IReadOnlyList<SubmoduleInfo> Submodules { get; init; } = [];
+
+    /// <summary>
+    /// Whether the agent listed the tracked files git is told not to look at (<c>git update-index
+    /// --skip-worktree</c> or <c>--assume-unchanged</c>): an edit to one does not show in <c>git status</c>.
+    /// False when the listing failed. Null from agents before 0.8.4, which did not look.
+    /// </summary>
+    public bool? UnwatchedFilesChecked { get; init; }
+
+    /// <summary>
+    /// Those files, relative to the working tree, that are present in it (a sparse checkout marks the
+    /// files it leaves out the same way; those are not there and hold nothing). Null from older agents.
+    /// </summary>
+    public IReadOnlyList<string>? UnwatchedFiles { get; init; }
+    public int? UnwatchedFileCount { get; init; }
+
+    /// <summary>
+    /// Paths the index records as a nested repository (a gitlink, mode 160000) that no <c>.gitmodules</c>
+    /// entry explains, so the submodule checks never look inside them. Null from agents before 0.8.4.
+    /// </summary>
+    public IReadOnlyList<string>? UnregisteredGitlinks { get; init; }
 }
 
 /// <summary>One submodule, as seen from the working tree that contains it.</summary>
@@ -832,6 +860,17 @@ public sealed record FolderSummary
     public int FileCount { get; init; }
     public int DirectoryCount { get; init; }
     public IReadOnlyList<string> SampleNames { get; init; } = [];
+}
+
+/// <summary>
+/// <c>POST /api/v1/agents/hello</c>: an agent saying it is up, with its key, without a scan. A version that has
+/// just updated itself confirms the update with it (hubs from 0.8.4; an older hub answers 404 and the agent
+/// pushes a snapshot instead).
+/// </summary>
+public sealed record AgentHello
+{
+    public required string MachineId { get; init; }
+    public string AgentVersion { get; init; } = "";
 }
 
 /// <summary>Response to a snapshot push.</summary>

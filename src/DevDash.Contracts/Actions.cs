@@ -694,7 +694,7 @@ public static partial class AgentActions
     public static string Safeguard(AgentAction action) => action.Kind switch
     {
         AgentActionKind.DeleteBranches => "Uses -d, never -D: git refuses any branch that is not fully merged or is checked out.",
-        AgentActionKind.RemoveWorktree => "No --force: git refuses if the worktree has uncommitted or untracked files. The branch itself is kept.",
+        AgentActionKind.RemoveWorktree => "No --force: git refuses if the worktree has uncommitted or untracked files. Git would delete ignored files without asking, so the agent first refuses a worktree with any that are not build output. The branch itself is kept.",
         AgentActionKind.PruneWorktrees => "Only removes git's record of worktrees whose folder no longer exists.",
         AgentActionKind.Fetch => "Only updates remote-tracking refs. Branches and working trees are untouched.",
         AgentActionKind.Push => "Never forced. The agent fetches first and refuses if the branch is behind the remote.",
@@ -708,7 +708,7 @@ public static partial class AgentActions
         AgentActionKind.OpenInT3 => "Only opens the project in the T3 Code app on that machine. Nothing in the repository changes.",
         AgentActionKind.CleanCache => "The agent finds the cache itself, checks it is there, and runs its own fixed recipe for it. Only caches that are downloaded or built again are ever cleaned: never Docker volumes, Xcode archives or SDKs.",
         AgentActionKind.StopDevServer => "SIGTERM only, never SIGKILL (on Windows: a close request, then terminate): the server can shut down cleanly. The agent first checks it is still the same process (start time and command line) and that it runs inside a scanned repository, and refuses if not.",
-        AgentActionKind.ArchiveProject => "The agent fetches and checks the project again first, and refuses if anything has changed since this was shown. Everything goes in the archive (uncommitted, untracked and ignored files, and .git) except regenerable build output, unless you keep that too. The archive is read back and checked before the folder is moved to the trash; if anything fails, the archive is deleted and the folder is left as it was.",
+        AgentActionKind.ArchiveProject => "The agent fetches and checks the project again first, and refuses if anything has changed since this was shown. Everything goes in the archive (uncommitted, untracked and ignored files, and .git) except regenerable build output that git ignores, unless you keep that too. The archive is read back and checked before the folder is moved to the trash; if anything fails, the archive is deleted and the folder is left as it was.",
         AgentActionKind.RestoreArchive => "Only into a folder that does not exist. The agent checks the archive against the SHA-256 recorded when it was made, unpacks it beside the target under a temporary name, checks every file, and only then renames it into place. The archive is kept.",
         AgentActionKind.StartT3Thread => "T3 Code makes a new worktree on a new branch, so the checked-out working tree is not touched. The agent refuses a branch that already exists. The thread then runs with the permissions T3 Code gives its threads on that machine, which is often full access: read the prompt before you start it.",
         _ => "",

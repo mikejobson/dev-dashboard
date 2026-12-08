@@ -34,6 +34,12 @@ public sealed record CleanupContext
     public DateTimeOffset Now { get; init; } = DateTimeOffset.UtcNow;
     public CleanupOptions Options { get; init; } = new();
 
+    /// <summary>
+    /// Machines whose agent has not reported within the online window: their snapshot is old, so no Fix
+    /// command is offered from it (it may name a branch or a folder that has changed since).
+    /// </summary>
+    public IReadOnlySet<string> OfflineMachines { get; init; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Every git working tree, including linked worktrees and worktree-container children.</summary>
     public IEnumerable<LocalClone> Clones() =>
         from snapshot in Machines

@@ -147,15 +147,15 @@
         @explanation
         @commands
     }
-    @if (_asking is { Action: { } action } asking)
+    @if (_asking is { Command.Action: { } action } asking)
     {
-        var machine = Finding.MachineNameFor(asking);
+        var machine = asking.MachineName;
         <div class="modal-backdrop" @onclick="Cancel">
-            <div class="modal" role="dialog" aria-modal="true" aria-labelledby="@($"run-{Finding.Fingerprint}")" @onclick:stopPropagation="true">
-                <h3 id="@($"run-{Finding.Fingerprint}")">Run this on @machine?</h3>
+            <div class="modal" role="dialog" aria-modal="true" aria-labelledby="@($"run-{asking.Finding.Fingerprint}")" @onclick:stopPropagation="true">
+                <h3 id="@($"run-{asking.Finding.Fingerprint}")">Run this on @machine?</h3>
                 <dl class="kv">
                     <dt>Machine</dt>
-                    <dd>@machine <span class="muted mono">@Finding.MachineIdFor(asking)</span></dd>
+                    <dd>@machine <span class="muted mono">@asking.MachineId</span></dd>
                     <dt>Repo</dt>
                     <dd class="mono">@action.RepoPath</dd>
                     <dt>Action</dt>
@@ -202,7 +202,13 @@
 
     [Parameter] public EventCallback<Finding> OnRestore { get; set; }
 
-    private FindingCommand? _asking;
+    /// <summary>
+    /// What the open dialog is about, taken when it opened. The card's finding can change under it (the list
+    /// refreshes while the dialog is open), so the dialog shows, and Run queues, only what was asked about.
+    /// </summary>
+    private sealed record Asking(Finding Finding, FindingCommand Command, string? MachineId, string? MachineName);
+
+    private Asking? _asking;
     private string _login = "";
     private string? _error;
     private bool _busy;
@@ -252,7 +258,7 @@
         var user = (await Auth.GetAuthenticationStateAsync()).User;
         _login = user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "";
         _error = null;
-        _asking = command;
+        _asking = new Asking(Finding, command, Finding.MachineIdFor(command), Finding.MachineNameFor(command));
     }
 
     private void Cancel()
@@ -264,7 +270,7 @@
     // Queues the typed action the rule attached to the command. The command text itself is never sent anywhere.
     private async Task ConfirmAsync()
     {
-        if (_asking is not { Action: { } action } command || Finding.MachineIdFor(command) is not { } machineId || _busy)
+        if (_asking is not { Command.Action: { } action, MachineId: { } machineId } asking || _busy)
         {
             return;
         }
@@ -272,7 +278,7 @@
         _busy = true;
         try
         {
-            var outcome = await Queue.QueueAsync(machineId, action, _login, Finding);
+            var outcome = await Queue.QueueAsync(machineId, action, _login, asking.Finding);
             if (outcome.Ok)
             {
                 _asking = null;

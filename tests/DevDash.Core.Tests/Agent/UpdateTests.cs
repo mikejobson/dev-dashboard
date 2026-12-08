@@ -747,6 +747,67 @@ public sealed class UpdateTests : IDisposable
         Assert.Equal("1.2.0", FakeRelease.VersionAt(installation.ConsoleBinary));
     }
 
+    [Fact]
+    public async Task The_watchdog_does_not_count_time_the_hub_cannot_be_reached()
+    {
+        var installation = await UpdatedAsync();
+        var guard = Guard(installation, "1.2.0", new TestClock(DateTimeOffset.UtcNow), new UpdateOptions { VerifyMinutes = 0.0005 });
+        Assert.Equal(GuardStart.Verifying, guard.OnStart());
+        var firstDeadline = guard.Deadline;
+        var lifetime = new FakeLifetime();
+        var restart = new RestartSignal(lifetime, new UpdateContext(installation, null, "1.2.0", _site.Trust), NullLogger<RestartSignal>.Instance);
+
+        // The hub is down for the first three checks, then up; the new version still has not reported.
+        var asked = 0;
+        using var watchdog = new UpdateWatchdog(guard, restart, TimeProvider.System, NullLogger<UpdateWatchdog>.Instance)
+        {
+            HubAnswers = _ => Task.FromResult(++asked > 3),
+        };
+
+        await watchdog.StartAsync(CancellationToken.None);
+        await watchdog.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(4, asked);
+        Assert.True(guard.Deadline is null); // rolled back in the end, once the hub was there to report to
+        Assert.True(restart.Requested);
+        Assert.Equal("1.0.0", FakeRelease.VersionAt(installation.ConsoleBinary));
+        Assert.NotNull(firstDeadline);
+    }
+
+    [Fact]
+    public async Task The_watchdog_keeps_an_update_that_reports_once_the_hub_is_back()
+    {
+        var installation = await UpdatedAsync();
+        var guard = Guard(installation, "1.2.0", new TestClock(DateTimeOffset.UtcNow), new UpdateOptions { VerifyMinutes = 0.0005 });
+        guard.OnStart();
+        var lifetime = new FakeLifetime();
+        var restart = new RestartSignal(lifetime, new UpdateContext(installation, null, "1.2.0", _site.Trust), NullLogger<RestartSignal>.Instance);
+
+        // The hub is down past the deadline; when it comes back the new version reports.
+        using var watchdog = new UpdateWatchdog(guard, restart, TimeProvider.System, NullLogger<UpdateWatchdog>.Instance)
+        {
+            HubAnswers = _ =>
+            {
+                guard.Confirm();
+                return Task.FromResult(false);
+            },
+        };
+
+        await watchdog.StartAsync(CancellationToken.None);
+        await watchdog.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.False(restart.Requested);
+        Assert.Equal("1.2.0", FakeRelease.VersionAt(installation.ConsoleBinary));
+    }
+
+    [Fact]
+    public void The_guard_only_moves_its_deadline_later_and_only_while_verifying()
+    {
+        var installation = FakeRelease.Install(Dir(), "1.0.0");
+        var guard = Guard(installation, "1.0.0", new TestClock(T0));
+        Assert.False(guard.Extend(T0.AddHours(1))); // nothing being verified
+    }
+
     private sealed class FakeLifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime
     {
         public int Stops { get; private set; }

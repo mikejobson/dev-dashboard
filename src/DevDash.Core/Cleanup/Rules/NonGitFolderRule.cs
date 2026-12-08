@@ -38,6 +38,14 @@ public sealed class NonGitFolderRule : ICleanupRule
                         + " Move the repos up a level, or tidy the leftovers.",
                         [Inspect("List the folder", $"ls -la {Quote(entry.Path)}")]);
                 }
+                else if (entry.Kind == EntryKind.NonGitFolder && entry.Error is not null)
+                {
+                    // A repository the agent could not read is sent as a folder with an error: it is not a non-git folder.
+                    yield return this.ForEntry(snapshot, entry, FindingSeverity.Low,
+                        $"Could not be read: {entry.Name}",
+                        $"The agent could not scan this folder ({entry.Error}). Nothing is suggested until a scan can read it.",
+                        [Inspect("Ask git about it", GitCmd(entry.Path, "status --short --branch"))]);
+                }
                 else if (entry.Kind == EntryKind.NonGitFolder)
                 {
                     var looksLikeCode = entry.Description?.Manifests.Count > 0;

@@ -299,6 +299,47 @@ public sealed class ArchiveTests : IDisposable
     }
 
     [Fact]
+    public async Task Only_build_output_git_ignores_is_left_out_of_an_archive()
+    {
+        // Untracked folders with build-output names: real source nobody has committed yet.
+        File.WriteAllText(Path.Combine(Widget, "Widget.sln"), "");
+        foreach (var folder in (string[])["packages", "dist", "bin"])
+        {
+            Directory.CreateDirectory(Path.Combine(Widget, folder, "core"));
+            File.WriteAllText(Path.Combine(Widget, folder, "core", "index.ts"), $"// {folder}, never committed\n");
+        }
+
+        Directory.CreateDirectory(Path.Combine(Widget, "node_modules", "left-pad"));
+        File.WriteAllText(Path.Combine(Widget, "node_modules", "left-pad", "index.js"), "module.exports = 1;\n");
+
+        var outcome = await Run(await ArchiveOf(Widget));
+
+        Assert.True(outcome.Succeeded, outcome.Output);
+        var manifest = ManifestOf(outcome);
+        Assert.Equal(["node_modules"], manifest.ExcludedBuildOutput);
+        var elsewhere = Path.Combine(_dev, "widget-back");
+        Assert.True((await Run(AgentAction.RestoreArchive(outcome.Archive!.ArchivePath, manifest.ArchiveSha256, elsewhere))).Succeeded);
+        foreach (var folder in (string[])["packages", "dist", "bin"])
+        {
+            Assert.Equal($"// {folder}, never committed\n", File.ReadAllText(Path.Combine(elsewhere, folder, "core", "index.ts")));
+        }
+    }
+
+    [Fact]
+    public async Task In_a_repo_with_nothing_committed_no_folder_is_taken_for_build_output_by_its_name()
+    {
+        var fresh = Path.Combine(_dev, "fresh");
+        Directory.CreateDirectory(fresh);
+        Git(fresh, "init", "-q", "-b", "main");
+        Directory.CreateDirectory(Path.Combine(fresh, "dist"));
+        File.WriteAllText(Path.Combine(fresh, "dist", "app.js"), "work\n");
+
+        Assert.False(await ArchiveActions.IgnoredBuildOutputAsync(_git, fresh, "dist", TimeSpan.FromSeconds(30), CancellationToken.None));
+        File.WriteAllText(Path.Combine(fresh, ".gitignore"), "dist/\n");
+        Assert.True(await ArchiveActions.IgnoredBuildOutputAsync(_git, fresh, "dist", TimeSpan.FromSeconds(30), CancellationToken.None));
+    }
+
+    [Fact]
     public async Task A_zip_round_trip_keeps_files_and_on_posix_links_and_modes()
     {
         _options.Archive.Format = "zip";

@@ -86,6 +86,49 @@ public sealed class SafetyScanTests : IDisposable
         Assert.True(safety.ReclaimableBytes > 0);
     }
 
+    /// <summary>
+    /// Why the scan keeps <c>--ignored=traditional</c> rather than <c>--ignored=matching</c>. Traditional folds a
+    /// folder whose whole content is ignored into one "folder/" line, whatever the pattern; matching names the
+    /// files the patterns hit. Both leave a folder that a folder pattern ignores (node_modules/, dist/) as one
+    /// line. So the two differ only for a folder of files ignored one by one (a folder of logs, a .env in a
+    /// subfolder): traditional says "state/", matching says "state/app.log". The scan already looks inside such
+    /// a folder, and anything in it that is not build output keeps the whole folder on the list, so the verdict
+    /// is the same. Matching would name files more exactly, but it also lists every hit of a file pattern one
+    /// by one (*.log, *.pyc across a tree), which is what traditional keeps short, and a folder holding only
+    /// build output could no longer be recognised by its single line. Same verdicts, fewer lines: traditional.
+    /// </summary>
+    [Fact]
+    public async Task Ignored_traditional_and_matching_lead_to_the_same_files_worth_keeping()
+    {
+        Directory.CreateDirectory(Path.Combine(Widget, "state"));
+        File.WriteAllText(Path.Combine(Widget, "state", "app.log"), "data"); // only ignored files: folded by traditional
+        Directory.CreateDirectory(Path.Combine(Widget, "config"));
+        File.WriteAllText(Path.Combine(Widget, "config", ".env"), "TOKEN=x");
+        Directory.CreateDirectory(Path.Combine(Widget, "node_modules", "left-pad"));
+        File.WriteAllText(Path.Combine(Widget, "node_modules", "left-pad", "index.js"), "1");
+        Directory.CreateDirectory(Path.Combine(Widget, "dist"));
+        File.WriteAllText(Path.Combine(Widget, "dist", "bundle.js"), "built");
+
+        List<string> Ignored(string mode) => Git(Widget, "status", "--porcelain=v2", $"--ignored={mode}", "--untracked-files=normal")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => l.StartsWith("! ", StringComparison.Ordinal)).Select(l => l[2..]).ToList();
+
+        var traditional = Ignored("traditional");
+        var matching = Ignored("matching");
+        Assert.Equal(["config/", "dist/", "node_modules/", "state/"], traditional.Order(StringComparer.Ordinal));
+        Assert.Equal(["config/.env", "dist/", "node_modules/", "state/app.log"], matching.Order(StringComparer.Ordinal));
+
+        // Build output drops out of both; the data stays in both, as the folder or as the file.
+        Assert.Equal(["config/", "state/"], SafetyCollector.IgnoredWorthKeeping(Widget, traditional));
+        Assert.Equal(["config/.env", "state/app.log"], SafetyCollector.IgnoredWorthKeeping(Widget, matching));
+
+        // What the scan uses, and the verdict it leads to: not safe to remove. (An ignored .env is reported as an
+        // ignored file worth keeping; the secret-file list is for ones no ignore rule covers.)
+        Assert.Contains("--ignored=traditional", RepoScanner.StatusArgs);
+        var entry = await ScanWidgetAsync(fetch: false);
+        Assert.Equal(["config/", "state/"], entry.Git!.Safety!.IgnoredFiles);
+        Assert.NotEqual(SafetyVerdict.Safe, Assess(entry).Verdict);
+    }
+
     [Fact]
     public async Task Unpushed_commits_are_counted_per_branch_with_the_date_of_the_oldest()
     {
@@ -378,6 +421,97 @@ public sealed class SafetyScanTests : IDisposable
         Assert.False(widget.Git!.Safety!.HeadOnRemote);
         var kinds = Assess(widget).Reasons.Select(r => r.Kind).ToList();
         Assert.Equal([SafetyReasonKind.DetachedHead, SafetyReasonKind.Stashes], kinds);
+    }
+
+    [Fact]
+    public async Task Config_that_hides_untracked_files_does_not_hide_them_from_the_scan()
+    {
+        // status.showUntrackedFiles=no makes a plain git status hide untracked and ignored files alike.
+        Git(Widget, "config", "status.showUntrackedFiles", "no");
+        Git(Widget, "config", "diff.ignoreSubmodules", "all");
+        File.WriteAllText(Path.Combine(Widget, "notes.md"), "only here");
+        File.WriteAllText(Path.Combine(Widget, ".env"), "SECRET=1");
+
+        var entry = await ScanWidgetAsync();
+
+        Assert.Equal(1, entry.Git!.Untracked);
+        Assert.Contains(".env", entry.Git.Safety!.IgnoredFiles);
+        Assert.Equal(SafetyVerdict.AtRisk, Assess(entry).Verdict);
+    }
+
+    [Theory]
+    [InlineData("--skip-worktree")]
+    [InlineData("--assume-unchanged")]
+    public async Task A_tracked_file_git_is_told_not_to_check_makes_the_repo_unclear(string flag)
+    {
+        Git(Widget, "update-index", flag, "README.md");
+        File.WriteAllText(Path.Combine(Widget, "README.md"), "# Widget\nlocal edits git does not show\n");
+
+        var entry = await ScanWidgetAsync();
+
+        Assert.Equal(0, entry.Git!.Unstaged); // git status really does not see it
+        Assert.True(entry.Git.Safety!.UnwatchedFilesChecked);
+        Assert.Equal(["README.md"], entry.Git.Safety.UnwatchedFiles);
+        var safety = Assess(entry);
+        Assert.Equal(SafetyVerdict.Unclear, safety.Verdict);
+        Assert.Equal(SafetyReasonKind.UnwatchedFiles, Assert.Single(safety.Reasons).Kind);
+    }
+
+    [Fact]
+    public async Task A_skip_worktree_file_that_is_not_there_holds_nothing()
+    {
+        // What a sparse checkout does to the files it leaves out.
+        Git(Widget, "update-index", "--skip-worktree", "package.json");
+        File.Delete(Path.Combine(Widget, "package.json"));
+
+        var entry = await ScanWidgetAsync();
+
+        Assert.Equal(0, entry.Git!.Safety!.UnwatchedFileCount);
+        Assert.Equal(SafetyVerdict.Safe, Assess(entry).Verdict);
+    }
+
+    [Fact]
+    public async Task A_nested_repository_added_without_gitmodules_is_unclear()
+    {
+        var nested = Path.Combine(Widget, "vendor-lib");
+        Directory.CreateDirectory(nested);
+        Git(nested, "init", "-q", "-b", "main");
+        Commit(nested, "lib.txt", "work that exists only in the nested repo");
+        Git(Widget, "add", "vendor-lib");
+        Commit(Widget, "x.txt", "records the gitlink");
+        Git(Widget, "push", "-q", "origin", "main");
+
+        var entry = await ScanWidgetAsync();
+
+        Assert.Equal(["vendor-lib"], entry.Git!.Safety!.UnregisteredGitlinks);
+        Assert.Empty(entry.Git.Safety.Submodules);
+        var safety = Assess(entry);
+        Assert.Equal(SafetyVerdict.Unclear, safety.Verdict);
+        Assert.Contains(safety.Reasons, r => r.Kind == SafetyReasonKind.UnregisteredGitlink && r.Subject == "vendor-lib");
+    }
+
+    [Fact]
+    public void The_index_listing_is_read_for_flags_and_gitlinks()
+    {
+        var flags = SafetyCollector.ParseIndex(
+            "H 100644 aaaa 0\tsrc/a.cs\0S 100644 bbbb 0\tconfig/local.json\0h 100644 cccc 0\tdb/dev.sqlite\0H 160000 dddd 0\tvendor/lib\0garbage\0");
+
+        Assert.Equal(["config/local.json", "db/dev.sqlite"], flags.Unwatched);
+        Assert.Equal(["vendor/lib"], flags.Gitlinks);
+    }
+
+    [Fact]
+    public void A_snapshot_from_an_older_agent_is_assessed_as_before()
+    {
+        var facts = new SafetyFacts { BranchesChecked = true, HeadOnRemote = true };
+        var entry = new DevEntry
+        {
+            Root = "/dev", Name = "w", Path = "/dev/w", Kind = EntryKind.GitRepo,
+            Git = new GitState { Branch = "main", HeadSha = new string('1', 40), Remotes = [new RemoteInfo { Name = "origin", Url = "u" }], Safety = facts },
+        };
+
+        Assert.Equal(SafetyVerdict.Safe, Assess(entry).Verdict);
+        Assert.Equal(SafetyVerdict.Unclear, Assess(entry with { Git = entry.Git with { Safety = facts with { UnwatchedFilesChecked = false } } }).Verdict);
     }
 
     private void Commit(string repo, string file, string message, string? date = null)

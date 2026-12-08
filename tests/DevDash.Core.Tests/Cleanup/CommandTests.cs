@@ -184,8 +184,7 @@ public class DestructiveFixCommandTests
         Assert.Equal(
             ["git -C '/dev/widget' log --oneline -10 'squashed'", "git -C '/dev/widget' log --oneline 'main'..'squashed'"],
             Inspects(squashed));
-        Assert.Contains("-D", Fix(squashed).Command);
-        Assert.Null(Fix(squashed).Action); // a forced delete is never an agent action
+        Assert.Empty(Fixes(squashed)); // not proven merged: no forced delete, not even to copy
     }
 
     [Fact]
@@ -201,6 +200,7 @@ public class DestructiveFixCommandTests
         Assert.Contains("squash-merged", gone.Explanation);
         Assert.Contains("abcdef0", gone.Explanation);
         Assert.Null(Fix(gone).Action); // still a forced delete: git does not see it as merged
+        Assert.Contains("branch -D 'squashed'", Fix(gone).Command);
 
         Assert.Empty(new UnpushedCommitsRule().Evaluate(context)); // neither is reported as unpushed or "no upstream"
     }
@@ -265,18 +265,25 @@ public class DestructiveFixCommandTests
                 new WorktreeInfo { Path = "/tmp/gone", Detached = true, Prunable = true },
             ],
         });
-        var dirty = Repo("widget-dirty", git with { Branch = "dirty", IsLinkedWorktree = true, CommonDir = "/dev/widget/.git", Untracked = 1 });
+        var facts = new SafetyFacts { BranchesChecked = true, HeadOnRemote = true };
+        var dirty = Repo("widget-dirty", git with { Branch = "dirty", IsLinkedWorktree = true, CommonDir = "/dev/widget/.git", Untracked = 1, Safety = facts });
+        var clean = Repo("widget-done", git with { Branch = "done", IsLinkedWorktree = true, CommonDir = "/dev/widget/.git", Safety = facts });
 
-        var findings = new StaleWorktreeRule().Evaluate(Context(Machine("mac", Repo("widget", git), dirty))).ToList();
+        var findings = new StaleWorktreeRule().Evaluate(Context(Machine("mac", Repo("widget", git), dirty, clean))).ToList();
 
         var done = findings.Single(f => f.Title == "Worktree for merged branch done");
         Assert.Equal(
-            ["git -C '/dev/widget-done' status --short --branch", "git -C '/dev/widget-done' log --oneline -5"],
+            [
+                "git -C '/dev/widget-done' status --short --branch --untracked-files=all",
+                "git -C '/dev/widget-done' status --short --ignored --untracked-files=all",
+                "git -C '/dev/widget-done' log --oneline -5",
+            ],
             Inspects(done));
         Assert.Equal("git -C '/dev/widget' worktree remove '/dev/widget-done'", Fix(done).Command);
         Assert.Equal(AgentAction.RemoveWorktree("/dev/widget", "/dev/widget-done"), Fix(done).Action);
 
-        Assert.Null(Fix(findings.Single(f => f.Title == "Worktree for merged branch dirty")).Action);
+        // Untracked files: no remove command at all, not even one to copy.
+        Assert.Empty(Fixes(findings.Single(f => f.Title == "Worktree for merged branch dirty")));
 
         var prunable = findings.Single(f => f.Title == "Prunable worktree: /tmp/gone");
         Assert.Equal(["git -C '/dev/widget' worktree prune --dry-run --verbose"], Inspects(prunable));
@@ -349,12 +356,16 @@ public class CleanupScriptTests
             """
             # DevDash cleanup: Local branches merged into the default branch on mac, generated 2026-11-18 09:30 UTC
             # Read it before you run it. Each command stands alone; delete the ones you do not want.
+            # It only runs on mac: anywhere else it stops before the first command.
+            if [ "$(hostname | cut -d. -f1 | tr '[:upper:]' '[:lower:]')" = 'mac' ]; then
 
             # widget: 1 branch merged into main
             git -C '/dev/widget' branch -d 'old'
 
             # gadget: 1 branch merged into main
             git -C '/dev/gadget' branch -d 'old'
+
+            else echo 'This DevDash cleanup script is for mac, not this machine. Nothing was run.' >&2; fi
 
             """.ReplaceLineEndings("\n"),
             mac.Text);
@@ -376,7 +387,7 @@ public class CleanupScriptTests
         Assert.Equal(2, scripts.Count);
         var mac = scripts.Single(s => s.MachineId == "mac");
         var desktop = scripts.Single(s => s.MachineId == "desktop");
-        static List<string> Runnable(MachineScript script) => script.Text.Split('\n').Where(l => l.Length > 0 && !l.StartsWith('#')).ToList();
+        static List<string> Runnable(MachineScript script) => script.Text.Split('\n').Where(l => l.Length > 0 && !l.StartsWith('#') && !l.StartsWith("if [") && !l.StartsWith("else echo")).ToList();
         Assert.Equal(["git -C '/dev/widget-on-mac' pull --rebase", "git -C '/dev/widget-on-mac' push 'origin' 'main'"], Runnable(mac));
         Assert.Equal(["git -C '/dev/widget-on-desktop' pull --rebase", "git -C '/dev/widget-on-desktop' push 'origin' 'main'"], Runnable(desktop));
     }
@@ -410,7 +421,44 @@ public class CleanupScriptTests
         var script = Assert.Single(CleanupScript.Build("Rule\ntitle", [finding], At));
 
         var runnable = script.Text.Split('\n').Where(l => l.Length > 0 && !l.StartsWith('#')).ToList();
-        Assert.Equal(["git -C '/dev/widget' worktree prune"], runnable);
+        Assert.Equal(
+            [
+                "if [ \"$(hostname | cut -d. -f1 | tr '[:upper:]' '[:lower:]')\" = 'mac host' ]; then",
+                "git -C '/dev/widget' worktree prune",
+                "else echo 'This DevDash cleanup script is for mac host, not this machine. Nothing was run.' >&2; fi",
+            ],
+            runnable);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_script_only_runs_on_the_machine_it_was_made_for(bool here)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // the scripts are for a POSIX shell
+        }
+
+        var marker = Path.Combine(Directory.CreateTempSubdirectory("devdash-script-").FullName, "ran");
+        var finding = new Finding
+        {
+            RuleId = "x", Severity = FindingSeverity.Low, Title = "t", Explanation = "", Fingerprint = "f",
+            MachineId = "m", MachineName = here ? Environment.MachineName.ToUpperInvariant() : "some-other-machine",
+            Commands = [new FindingCommand { Label = "Fix", Command = "touch " + AgentActions.ShellQuote(marker), Kind = CommandKind.Fix }],
+        };
+
+        var script = Assert.Single(CleanupScript.Build("Rule", [finding], At));
+        var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardError = true, RedirectStandardOutput = true };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add(script.Text);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+
+        Assert.Equal(here, File.Exists(marker));
+        Assert.Equal(here, !error.Contains("Nothing was run", StringComparison.Ordinal));
+        Directory.Delete(Path.GetDirectoryName(marker)!, recursive: true);
     }
 }
 

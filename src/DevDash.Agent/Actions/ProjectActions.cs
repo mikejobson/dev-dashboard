@@ -303,7 +303,7 @@ public sealed class ProjectActions(
             return Refuse(stopwatch, $"{branch} is checked out at {tree}: {outside}");
         }
 
-        var status = await git.RunAsync(tree, ["status", "--porcelain=v2", "--branch"], Local, ct).ConfigureAwait(false);
+        var status = await git.RunAsync(tree, ["status", "--porcelain=v2", "--branch", "--untracked-files=no", "--ignore-submodules=none"], Local, ct).ConfigureAwait(false);
         if (!status.Ok)
         {
             return Refuse(stopwatch, $"could not read the state of {tree}.");

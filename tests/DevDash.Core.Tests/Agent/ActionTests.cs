@@ -355,7 +355,7 @@ public sealed class ActionTests : IDisposable
     }
 
     [Fact]
-    public async Task Git_refuses_a_worktree_with_uncommitted_work_and_the_agent_never_forces_it()
+    public async Task A_worktree_with_untracked_work_is_refused_and_never_forced()
     {
         var path = AddWorktree("busy", "busy");
         File.WriteAllText(Path.Combine(path, "scratch.txt"), "not committed");
@@ -363,8 +363,58 @@ public sealed class ActionTests : IDisposable
         var outcome = await Run(AgentAction.RemoveWorktree(Widget, path));
 
         Assert.False(outcome.Succeeded);
-        Assert.False(outcome.Refused);
+        Assert.True(outcome.Refused);
+        Assert.Contains("untracked", outcome.Output);
         Assert.True(File.Exists(Path.Combine(path, "scratch.txt")));
+    }
+
+    [Fact]
+    public async Task A_worktree_with_ignored_files_that_are_not_build_output_is_refused()
+    {
+        // git worktree remove would delete these without a word.
+        File.WriteAllText(Path.Combine(_root, "Developer", "widget", ".git", "info", "exclude"), ".env\nnode_modules/\n");
+        var path = AddWorktree("env", "env");
+        File.WriteAllText(Path.Combine(path, ".env"), "SECRET=1");
+
+        var outcome = await Run(AgentAction.RemoveWorktree(Widget, path));
+
+        Assert.True(outcome.Refused, outcome.Output);
+        Assert.Contains(".env", outcome.Output);
+        Assert.Contains("Safety page", outcome.Output);
+        Assert.True(File.Exists(Path.Combine(path, ".env")));
+
+        // Build output alone is no reason to refuse.
+        var built = AddWorktree("built", "built");
+        Directory.CreateDirectory(Path.Combine(built, "node_modules", "x"));
+        File.WriteAllText(Path.Combine(built, "node_modules", "x", "index.js"), "1");
+        var removed = await Run(AgentAction.RemoveWorktree(Widget, built));
+        Assert.True(removed.Succeeded, removed.Output);
+    }
+
+    [Fact]
+    public async Task A_worktree_with_an_edited_skip_worktree_file_is_refused()
+    {
+        var path = AddWorktree("skip", "skip");
+        Git(path, "update-index", "--skip-worktree", "README.md");
+        File.WriteAllText(Path.Combine(path, "README.md"), "local edit git does not show");
+
+        var outcome = await Run(AgentAction.RemoveWorktree(Widget, path));
+
+        Assert.True(outcome.Refused, outcome.Output);
+        Assert.Contains("README.md", outcome.Output);
+    }
+
+    [Fact]
+    public async Task A_worktree_whose_config_hides_untracked_files_is_still_refused()
+    {
+        var path = AddWorktree("hidden", "hidden");
+        Git(Widget, "config", "status.showUntrackedFiles", "no");
+        File.WriteAllText(Path.Combine(path, "notes.md"), "only here");
+
+        var outcome = await Run(AgentAction.RemoveWorktree(Widget, path));
+
+        Assert.True(outcome.Refused, outcome.Output);
+        Assert.True(File.Exists(Path.Combine(path, "notes.md")));
     }
 
     [Fact]

@@ -152,8 +152,18 @@ public static class WindowsRelaunch
 /// While a new version is waiting to be confirmed: if the hub has not accepted a snapshot from it by
 /// the deadline, put the previous version back and restart.
 /// </summary>
-public sealed class UpdateWatchdog(UpdateGuard guard, RestartSignal restart, TimeProvider time, ILogger<UpdateWatchdog> logger) : BackgroundService
+public sealed class UpdateWatchdog(UpdateGuard guard, RestartSignal restart, TimeProvider time, ILogger<UpdateWatchdog> logger, HubClient? hub = null) : BackgroundService
 {
+    /// <summary>The longest the deadline is put off while the hub cannot be reached.</summary>
+    public static readonly TimeSpan MaxExtension = TimeSpan.FromHours(24);
+
+    /// <summary>
+    /// Whether the hub answers at all (its health check, no key needed). At the deadline, a new version that has
+    /// not reported is only rolled back when the hub is up: while it is down (a laptop off the network, the hub
+    /// restarting) no version could report, and rolling back would undo a good update. Null: always rolls back.
+    /// </summary>
+    internal Func<CancellationToken, Task<bool>>? HubAnswers { get; init; } = hub is null ? null : hub.PingAsync;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (guard.Deadline is not { } deadline)
@@ -164,17 +174,40 @@ public sealed class UpdateWatchdog(UpdateGuard guard, RestartSignal restart, Tim
         var state = guard.State.Pending;
         logger.LogWarning("This is devdash-agent {Version}, just updated from {Previous} (start {Starts}). It must report to the hub by {Deadline:HH:mm:ss} or the previous version is put back.",
             guard.CurrentVersion, state?.FromVersion, state?.Starts, deadline.ToLocalTime());
+        var giveUp = deadline + MaxExtension;
         try
         {
-            var wait = deadline - time.GetUtcNow();
-            if (wait > TimeSpan.Zero)
+            while (true)
             {
-                await Task.Delay(wait, time, stoppingToken).ConfigureAwait(false);
-            }
+                var wait = deadline - time.GetUtcNow();
+                if (wait > TimeSpan.Zero)
+                {
+                    await Task.Delay(wait, time, stoppingToken).ConfigureAwait(false);
+                }
 
-            if (!guard.IsVerifying)
-            {
-                return; // confirmed in time
+                if (!guard.IsVerifying)
+                {
+                    return; // confirmed in time
+                }
+
+                if (guard.Deadline is { } moved && moved > deadline)
+                {
+                    deadline = moved;
+                    continue;
+                }
+
+                var now = time.GetUtcNow();
+                if (HubAnswers is { } answers && now < giveUp && !await answers(stoppingToken).ConfigureAwait(false))
+                {
+                    // The hub is down: that time does not count. Look again one window later.
+                    deadline = now + guard.VerifyWindow;
+                    guard.Extend(deadline);
+                    logger.LogWarning("The hub cannot be reached, so devdash-agent {Version} cannot report yet. Waiting until {Deadline:HH:mm:ss} before deciding.",
+                        guard.CurrentVersion, deadline.ToLocalTime());
+                    continue;
+                }
+
+                break;
             }
 
             if (guard.RollBack("it ran without reporting to the hub in time") is { } report)

@@ -1408,3 +1408,66 @@ A full review of the hub, the agent and CI (2026-11-20). What changed, and why:
 Not changed: copied cleanup scripts quote for POSIX shells only (pasting one into PowerShell is unsafe
 for hostile branch names); a repo's `.npmrc` still picks npm's registry for `npm audit`.
 
+
+## 25. Data-loss and scan fixes (0.8.4)
+
+A review of every path that can delete something, and of how scans fail. What changed, and why:
+
+**Data loss**
+
+- **Untouched repos** no longer offer `rm -rf`. The rule now uses `RepoSafety.Assess`, the same verdict as the
+  Safety page, and only inspects. Removal goes through the Safety page, which checks again on the machine.
+- **Gone-upstream branches.** `branch -d` is still offered for merged branches. A squash merge the scan proved
+  gets a `branch -D` that only runs if the branch is still at the commit that was proved
+  (`GoneUpstreamRule.PinnedForceDelete`). An unproven branch gets no fix, only Inspect.
+- **Status flags are pinned.** Every `git status` call sets `--untracked-files` and `--ignore-submodules`, so a
+  repo's own `status.showUntrackedFiles=no` or `diff.ignoreSubmodules` cannot hide files. Tracked files marked
+  skip-worktree or assume-unchanged (`ls-files -v`) are reported as files git does not watch. Gitlinks with no
+  `.gitmodules` entry (a nested repo added by mistake) are reported too. A missing field from an older agent
+  adds no reason, so upgrading the hub alone does not change verdicts.
+- **Worktree removal** is offered only for a worktree whose own scan is Safe. The agent refuses to remove one with
+  changes, untracked files, unwatched files or ignored files that are not build output. Bulk removal on the
+  Safety page takes Safe repos only, never linked worktrees, and says why.
+- **Archives** leave out an ignored folder only when `git check-ignore` confirms it and no tracked file is in it.
+- **Finding cards** are keyed by fingerprint, and the Run dialog keeps the finding, command and machine it was
+  opened for. A list that changes underneath an open dialog cannot run a different command.
+- **Squash detection** does not use the patch-by-patch proof when the branch has a merge commit, because an
+  evil merge can hide a change from it.
+- **MCP `safe_to_remove`** reports whether the machine is online, when it was scanned and fetched, and tells the
+  model never to delete by hand.
+- **Copied cleanup scripts** check the host name before running each machine's part. No fix commands are offered
+  for offline machines or for entries whose last scan failed.
+
+**Scans**
+
+- **One bad entry no longer fails the scan.** An entry whose scan throws keeps its last good state, with
+  `StaleSince` and the error (shown as "stale: scan failed"). A git call that fails (remotes, branches, worktrees,
+  stashes, tags) is now an error, not "none". A stale entry is never called safe. An entry that has never been
+  read is reported as unreadable, not as a non-git folder or an orphan worktree.
+- **Remove and Archive** read the entry again with `ScanRepoAsync`, which never uses a stale state.
+- **File-change rescans are throttled** (`RescanThrottle`): at most once a minute per entry, backing off to five
+  minutes while changes keep coming. Rescans asked for by an action, and refreshes, go at once. Changes that
+  arrive while an entry waits are kept and picked up when it may go. A file-change rescan no longer reads
+  machine facts or asks T3 Code again (it keeps the last full scan's threads), and nothing is pushed if nothing
+  changed. The watcher now sees `.git/HEAD`, `index`, `packed-refs` and local refs (not remote refs, which the
+  agent's own fetch writes, and not locks), and ignores more build and cache folders and log files.
+- **No lost requests** (`PendingRescans`). A full scan settles only the requests made before it started.
+- **Update confirmation.** A just-updated agent says hello to the hub (`POST /api/v1/agents/hello`, which binds
+  and touches the key and stores nothing) and is confirmed in seconds. Against a 0.8.3 hub (404) it falls back to
+  a quick scan and push. The watchdog does not roll back while the hub's health check fails; it waits another
+  verify window each time, for up to 24 hours.
+
+**Decided against**
+
+- **`--ignored=matching`** (B5). It differs from traditional only for a folder of files ignored one by one:
+  traditional reports `state/`, matching reports `state/app.log`. The scan already looks inside folded folders,
+  so both give the same files worth keeping and the same verdict
+  (`SafetyScanTests.Ignored_traditional_and_matching_lead_to_the_same_files_worth_keeping`). Matching would list
+  every hit of a file pattern one by one. The scan keeps traditional.
+- **Reusing a repo's last scan when nothing changed** (B4). A fingerprint cheap enough to be worth it (HEAD, index
+  and ref mtimes) does not cover untracked or ignored files, the remote, or the clock-based reasons. A reused
+  state could then say "safe" about a repo that is not. The throttle above removes most of the cost without
+  that risk.
+
+Contracts: optional fields only (`DevEntry.StaleSince`, the new `SafetyFacts` fields, `AgentHello`).
+`SnapshotSchema.Version` stays 1. No database changes.

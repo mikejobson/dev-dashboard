@@ -420,7 +420,7 @@ else
         <h2>Cleanup findings</h2>
         @foreach (var view in _findings)
         {
-            <FindingCard View="view" ShowRepoLink="false" OnSnooze="SnoozeAsync" OnDismiss="DismissAsync" OnRestore="RestoreAsync" />
+            <FindingCard @key="view.Finding.Fingerprint" View="view" ShowRepoLink="false" OnSnooze="SnoozeAsync" OnDismiss="DismissAsync" OnRestore="RestoreAsync" />
         }
     }
 

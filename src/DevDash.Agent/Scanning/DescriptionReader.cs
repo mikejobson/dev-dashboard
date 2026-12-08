@@ -152,6 +152,13 @@ public static partial class DescriptionReader
             if (name.Equals("package.json", StringComparison.OrdinalIgnoreCase))
             {
                 using var doc = JsonDocument.Parse(RepoFile.ReadText(root, file, MaxBytes) ?? "{}", new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                {
+                    // Valid JSON but not a package manifest ([], "x", 1): TryGetProperty would throw.
+                    manifests.Add(new ManifestInfo { File = relative });
+                    return;
+                }
+
                 manifests.Add(new ManifestInfo
                 {
                     File = relative,

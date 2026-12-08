@@ -119,6 +119,27 @@ public sealed class UpdateGuard(UpdateStateStore store, IUpdateFiles files, Time
 
     public UpdateState State => store.Read();
 
+    /// <summary>The verify window, for a caller that gives the new version more time.</summary>
+    public TimeSpan VerifyWindow => options.VerifyWindow;
+
+    /// <summary>
+    /// Moves the deadline to <paramref name="deadline"/>, for time the hub could not be reached: the new version
+    /// cannot prove itself then, and that is no fault of its own. Does nothing once confirmed or rolled back.
+    /// </summary>
+    public bool Extend(DateTimeOffset deadline)
+    {
+        lock (_lock)
+        {
+            if (_deadline is null || deadline <= _deadline)
+            {
+                return false;
+            }
+
+            _deadline = deadline;
+            return true;
+        }
+    }
+
     /// <summary>Called once, first thing, when the agent starts as <c>run</c>.</summary>
     public GuardStart OnStart()
     {

@@ -97,7 +97,9 @@ public sealed class GitRunner
             "remote" => args.Count == 2 && args[1] == "-v",
             "worktree" => args.Count >= 2 && args[1] == "list",
             "stash" => args.Count >= 2 && args[1] == "list",
-            "ls-files" => args.Count == 3 && args[1] == "--", // lists what git tracks under one path
+            "check-ignore" => args is [_, "-q", "--", _], // exit code only: is this one path ignored
+            "ls-files" => (args.Count == 3 && args[1] == "--") // lists what git tracks under one path
+                || args is [_, "-v", "-s", "-z"], // the index's flags and modes: skip-worktree, assume-unchanged, gitlinks
             "config" => args.Count == 3 && args[1] == "--get" && args[2] == "user.email", // reads one value; compared locally, never sent
             "submodule" => args.Count == 3 && args[1] == "status" && args[2] == "--recursive", // lists them, nothing else
             _ => false,

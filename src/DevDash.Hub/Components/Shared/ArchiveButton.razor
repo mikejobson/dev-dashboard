@@ -45,7 +45,7 @@
                 <p>Everything in the folder goes in the archive: uncommitted and untracked files, ignored files, stashes and <code>.git</code>. Links are kept as links and never followed.</p>
                 <label class="check">
                     <input type="checkbox" checked="@_includeBuild" @onchange="e => _includeBuild = e.Value is true" />
-                    Keep regenerable build output too (node_modules, bin/obj, .venv…)@(Safety.ReclaimableBytes is > 0 and var build ? $", {Fmt.Size(build)}" : "")
+                    Keep regenerable build output too (node_modules, bin/obj, .venv…; only folders git ignores are ever left out)@(Safety.ReclaimableBytes is > 0 and var build ? $", {Fmt.Size(build)}" : "")
                 </label>
                 <p>
                     The agent fetches and checks the project again first, and refuses if anything has changed since this page was drawn, or if there is not enough free space.

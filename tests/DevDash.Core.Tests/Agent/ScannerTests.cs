@@ -862,6 +862,121 @@ public sealed class ScannerTests : IDisposable
     public void Only_the_exact_git_lfs_filter_commands_are_let_through(string key, string value, bool standard) =>
         Assert.Equal(standard, GitRunner.IsStandardLfs(key, value));
 
+    [Fact]
+    public async Task Edits_made_inside_an_unpushed_merge_commit_are_not_taken_for_a_rebase()
+    {
+        string Commit(string file, string text, string subject)
+        {
+            File.WriteAllText(Path.Combine(Widget, file), text);
+            Git(Widget, "add", file);
+            Git(Widget, "commit", "-q", "-m", subject);
+            return Git(Widget, "rev-parse", "HEAD");
+        }
+
+        // "topic": one commit, plus a merge of a local helper branch whose merge commit carries a hand edit.
+        Git(Widget, "checkout", "-q", "-b", "helper");
+        Commit("helper.txt", "helper\n", "helper");
+        Git(Widget, "checkout", "-q", "main");
+        Git(Widget, "checkout", "-q", "-b", "topic");
+        var work = Commit("topic.txt", "topic\n", "topic work");
+        Git(Widget, "merge", "-q", "--no-ff", "--no-commit", "helper");
+        File.WriteAllText(Path.Combine(Widget, "evil.txt"), "only in the merge commit\n");
+        Git(Widget, "add", "evil.txt");
+        Git(Widget, "commit", "-q", "-m", "merge helper, with an edit");
+
+        // The trunk takes the topic commit and the helper commit, but never the edit made in the merge.
+        Git(Widget, "checkout", "-q", "main");
+        Git(Widget, "cherry-pick", work);
+        Git(Widget, "cherry-pick", Git(Widget, "rev-parse", "helper"));
+        Git(Widget, "push", "-q", "origin", "main");
+        Git(Widget, "branch", "-q", "-D", "helper");
+        Git(Widget, "fetch", "-q");
+
+        var entry = (await CreateScanner(autoFetch: false).ScanAsync(new ScanRequest(AllowFetch: false, SizeMode.CachedOnly), CancellationToken.None)).Entries.Single(e => e.Name == "widget");
+        var topic = entry.Git!.Branches.Single(b => b.Name == "topic");
+
+        Assert.False(topic.OnRemote);
+        Assert.Null(topic.SquashMergedInto);
+        Assert.Contains(DevDash.Core.Safety.RepoSafety.Assess(entry, DateTimeOffset.UtcNow).Risks, r => r.Subject == "topic");
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("\"just a string\"")]
+    [InlineData("42")]
+    public async Task A_package_json_that_is_not_an_object_costs_nothing(string json)
+    {
+        File.WriteAllText(Path.Combine(Widget, "package.json"), json);
+
+        var snapshot = await CreateScanner(autoFetch: false).ScanAsync(new ScanRequest(AllowFetch: false, SizeMode.CachedOnly), CancellationToken.None);
+
+        var widget = Assert.Single(snapshot.Entries, e => e.Name == "widget");
+        Assert.Equal(EntryKind.GitRepo, widget.Kind);
+        Assert.Contains(widget.Description!.Manifests, m => m.File == "package.json" && m.Name is null);
+    }
+
+    [Fact]
+    public async Task A_repo_git_cannot_read_keeps_its_last_good_state_flagged_stale()
+    {
+        var other = Path.Combine(_dev, "other");
+        Git(_dev, "clone", "-q", _origin, "other");
+        var scanner = CreateScanner(autoFetch: false);
+        var request = new ScanRequest(AllowFetch: false, SizeMode.CachedOnly);
+        var first = Assert.Single((await scanner.ScanAsync(request, CancellationToken.None)).Entries, e => e.Name == "widget");
+        Assert.Null(first.StaleSince);
+
+        // Now git status is refused in it (its own config could run a program), as a timeout would fail it.
+        Git(Widget, "config", "filter.x.clean", "cat");
+        var snapshot = await scanner.ScanAsync(request, CancellationToken.None);
+
+        var stale = Assert.Single(snapshot.Entries, e => e.Name == "widget");
+        Assert.Equal(EntryKind.GitRepo, stale.Kind);
+        Assert.NotNull(stale.StaleSince);
+        Assert.Contains("filter.x.clean", stale.Error);
+        Assert.Equal(first.Git!.HeadSha, stale.Git!.HeadSha);
+        Assert.Equal(first.Git.Branches.Select(b => b.Name), stale.Git.Branches.Select(b => b.Name));
+        Assert.Null(Assert.Single(snapshot.Entries, e => e.Name == "other").StaleSince); // the other repo is not affected
+
+        // Never safe on stale facts.
+        var safety = DevDash.Core.Safety.RepoSafety.Assess(stale, DateTimeOffset.UtcNow);
+        Assert.False(safety.IsRemovable);
+        Assert.Contains(safety.Reasons, r => r.Kind == DevDash.Core.Safety.SafetyReasonKind.StaleScan);
+
+        // A removal looks at the folder as it is now, never at the earlier scan.
+        var fresh = await scanner.ScanRepoAsync(_dev, Widget, request, CancellationToken.None);
+        Assert.Equal(EntryKind.NonGitFolder, fresh.Kind);
+        Assert.Null(fresh.StaleSince);
+
+        // Once git can read it again, the state is fresh.
+        Git(Widget, "config", "--unset", "filter.x.clean");
+        var back = Assert.Single((await scanner.ScanAsync(request, CancellationToken.None)).Entries, e => e.Name == "widget");
+        Assert.Null(back.StaleSince);
+        Assert.Null(back.Error);
+    }
+
+    [Fact]
+    public async Task A_repo_never_read_is_sent_as_a_folder_with_its_error()
+    {
+        Git(Widget, "config", "filter.x.clean", "cat");
+
+        var snapshot = await CreateScanner(autoFetch: false).ScanAsync(new ScanRequest(AllowFetch: false, SizeMode.CachedOnly), CancellationToken.None);
+
+        var widget = Assert.Single(snapshot.Entries, e => e.Name == "widget");
+        Assert.Equal(EntryKind.NonGitFolder, widget.Kind);
+        Assert.NotNull(widget.Error);
+        Assert.Null(widget.StaleSince);
+    }
+
+    [Fact]
+    public void A_failed_listing_is_unknown_not_empty()
+    {
+        Assert.Equal("x", RepoScanner.Required(new GitResult(0, "x", "", false), "the branches"));
+        Assert.Contains("could not list the stashes: git timed out",
+            Assert.Throws<GitScanException>(() => RepoScanner.Required(new GitResult(-1, "", "", true), "the stashes")).Message);
+        Assert.Contains("could not list the branches: fatal",
+            Assert.Throws<GitScanException>(() => RepoScanner.Required(new GitResult(128, "", "fatal: bad\n", false), "the branches")).Message);
+    }
+
     private MachineScanner CreateScanner(bool autoFetch)
     {
         var options = new StaticOptions(new AgentOptions

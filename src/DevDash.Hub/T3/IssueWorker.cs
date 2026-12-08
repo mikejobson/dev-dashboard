@@ -61,7 +61,7 @@ public sealed class IssueWorker(
                     {
                         await RunOnceAsync(stoppingToken);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
                     {
                         // Whatever went wrong, the hub keeps running and the next poll tries again.
                         logger.LogError(ex, "Issue poll or label trigger failed");
@@ -102,7 +102,14 @@ public sealed class IssueWorker(
         catch (Exception ex) when (ex is GitHubAuthException or HttpRequestException or System.Text.Json.JsonException || (ex is TaskCanceledException && !ct.IsCancellationRequested))
         {
             logger.LogWarning("Issue poll failed: {Error}", ex.Message);
-            await store.SetAsync((await store.GetAsync(ct)) with { PolledAt = time.GetUtcNow(), Error = ex.Message }, ct);
+            try
+            {
+                await store.SetAsync((await store.GetAsync(ct)) with { PolledAt = time.GetUtcNow(), Error = ex.Message }, ct);
+            }
+            catch (Exception save) when (save is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                logger.LogWarning("Could not record the failed issue poll: {Error}", save.Message);
+            }
         }
         finally
         {

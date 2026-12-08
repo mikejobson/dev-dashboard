@@ -58,6 +58,11 @@ else if (!Store.HasData)
     }
 }
 
+@if (_gh.Stale.Count > 0)
+{
+    <div class="banner poll-warning small">Shown as the previous poll left them, because this poll could not read them: @string.Join("; ", _gh.Stale).</div>
+}
+
 <nav class="tabs" aria-label="GitHub sections">
     <a class="tab @(ActiveTab == TabNeeds ? "active" : "")" aria-current="@(ActiveTab == TabNeeds ? "page" : null)" href="@TabUrl(TabNeeds)">Needs action <span class="tab-count @(NeedsCount > 0 ? "hot" : "")">@NeedsCount</span></a>
     <a class="tab @(ActiveTab == TabAll ? "active" : "")" aria-current="@(ActiveTab == TabAll ? "page" : null)" href="@TabUrl(TabAll)">All <span class="tab-count">@(_gh.PullRequests.Count + _gh.Issues.Count)</span></a>

@@ -108,6 +108,12 @@ public sealed record RemoteRepoLookup
     public bool Found { get; init; }
     public GitHubRepo? Repo { get; init; }
     public DateTimeOffset CheckedAt { get; init; }
+
+    /// <summary>
+    /// GitHub answered FORBIDDEN (typically SSO not authorised for this token). Believed, like "not found", for a
+    /// few hours before it is asked again, so the same warning does not come back on every poll.
+    /// </summary>
+    public bool Forbidden { get; init; }
 }
 
 /// <summary>Everything the hub knows from GitHub after one poll.</summary>
@@ -129,6 +135,12 @@ public sealed record GitHubSnapshot
     /// <summary>Lookups for remotes that agents reported, keyed by <c>github.com/owner/repo</c>.</summary>
     public IReadOnlyDictionary<string, RemoteRepoLookup> LocalRemotes { get; init; } = new Dictionary<string, RemoteRepoLookup>();
     public IReadOnlyList<string> Warnings { get; init; } = [];
+
+    /// <summary>
+    /// The parts this poll could not read, shown as the previous poll left them instead of as empty: for example
+    /// "pull requests (review requested)", "merged pull requests", "repositories of acme", "repository lookups".
+    /// </summary>
+    public IReadOnlyList<string> Stale { get; init; } = [];
 
     public static GitHubSnapshot Empty { get; } = new();
 }

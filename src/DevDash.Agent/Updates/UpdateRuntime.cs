@@ -239,9 +239,17 @@ public sealed class AutoUpdateWorker(
             await Task.Delay(TimeSpan.FromMinutes(5 + Random.Shared.NextDouble() * 25), time, stoppingToken).ConfigureAwait(false);
             while (!stoppingToken.IsCancellationRequested)
             {
-                if (await CheckOnceAsync(stoppingToken).ConfigureAwait(false))
+                try
                 {
-                    return;
+                    if (await CheckOnceAsync(stoppingToken).ConfigureAwait(false))
+                    {
+                        return;
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+                {
+                    // An unreadable key file or state file, a bad hub URL: the next check tries again, and the agent keeps running.
+                    logger.LogWarning(ex, "The automatic update check failed");
                 }
 
                 await Task.Delay(NextDelay(options.CurrentValue.Updates.CheckIntervalHours, Random.Shared.NextDouble()), time, stoppingToken).ConfigureAwait(false);

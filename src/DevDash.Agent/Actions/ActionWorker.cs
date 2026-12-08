@@ -32,8 +32,19 @@ public sealed class ActionWorker(
     RescanRequests rescans,
     IOptionsMonitor<AgentOptions> options,
     ILogger<ActionWorker> logger,
-    RestartSignal? restart = null) : BackgroundService
+    RestartSignal? restart = null,
+    UnreportedResults? unreported = null,
+    TimeProvider? time = null) : BackgroundService
 {
+    private readonly UnreportedResults _unreported = unreported ?? new UnreportedResults(null);
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+
+    /// <summary>The waits between the quick attempts to report a result, before it is kept for later.</summary>
+    public IReadOnlyList<TimeSpan> ReportRetries { get; init; } = [TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10)];
+
+    /// <summary>True when a failure was not about reaching the hub but a stop that was asked for.</summary>
+    private static bool Stopping(Exception ex, CancellationToken ct) => ex is OperationCanceledException && ct.IsCancellationRequested;
+
     /// <summary>True when the agent has any reason to ask the hub for work.</summary>
     public static bool ShouldPoll(AgentOptions options) => options.Actions.Enabled || options.Updates.AcceptsRequests;
 
@@ -66,7 +77,19 @@ public sealed class ActionWorker(
             while (!stoppingToken.IsCancellationRequested)
             {
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
-                var result = await PollAsync(wait, stoppingToken).ConfigureAwait(false);
+                PollResult result;
+                try
+                {
+                    result = await PollAsync(wait, stoppingToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!Stopping(ex, stoppingToken))
+                {
+                    // Whatever went wrong (a key file that cannot be read, a hand-edited hub URL), the agent keeps
+                    // running and asks again after the back-off: one bad poll must not stop the whole agent.
+                    logger.LogError(ex, "Polling the hub for actions failed");
+                    result = new PollResult(0, Failed: true);
+                }
+
                 failures = result.Failed ? failures + 1 : 0;
                 var delay = NextDelay(result, System.Diagnostics.Stopwatch.GetElapsedTime(started), TimeSpan.FromSeconds(wait), poll, failures);
                 if (delay > TimeSpan.Zero)
@@ -117,14 +140,20 @@ public sealed class ActionWorker(
     /// <summary>One poll, holding it open at the hub for up to <paramref name="waitSeconds"/> when nothing is queued.</summary>
     public async Task<PollResult> PollAsync(int waitSeconds, CancellationToken ct)
     {
+        // Results that did not get through before go first: the hub is reachable again, and they are older news.
+        if (!await DeliverUnreportedAsync(ct).ConfigureAwait(false))
+        {
+            return new PollResult(0, Failed: true);
+        }
+
         IReadOnlyList<PendingAgentAction> pending;
         try
         {
             pending = await hub.ClaimAsync(ct, waitSeconds).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or JsonException or OperationCanceledException && !ct.IsCancellationRequested)
+        catch (Exception ex) when (!Stopping(ex, ct))
         {
-            // The hub may be asleep or unreachable; the next poll tries again.
+            // The hub may be asleep or unreachable, or the key file unreadable for a moment; the next poll tries again.
             logger.LogDebug("Could not poll for actions: {Error}", ex.Message);
             return new PollResult(0, Failed: true);
         }
@@ -132,7 +161,18 @@ public sealed class ActionWorker(
         var restartNeeded = false;
         foreach (var item in pending.Where(p => p.Action is not { Kind: AgentActionKind.Refresh }))
         {
-            var outcome = await executor.ExecuteAsync(item.Action, text => _ = ProgressAsync(item.Id, text, ct), ct).ConfigureAwait(false);
+            ActionOutcome outcome;
+            try
+            {
+                outcome = await executor.ExecuteAsync(item.Action, text => _ = ProgressAsync(item.Id, text, ct), ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!Stopping(ex, ct))
+            {
+                // The hub hands an action out once: it gets a result whatever happened.
+                logger.LogError(ex, "Action {Id} failed unexpectedly", item.Id);
+                outcome = new ActionOutcome(false, 1, "The agent failed while running this: " + ex.Message, [], 0);
+            }
+
             await ReportAsync(item.Id, outcome, ct).ConfigureAwait(false);
             restartNeeded |= outcome.RestartRequired;
             foreach (var path in outcome.AffectedPaths)
@@ -169,30 +209,74 @@ public sealed class ActionWorker(
         {
             await hub.ProgressAsync(id, text, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or OperationCanceledException)
+        catch (Exception ex)
         {
+            // Fire and forget: nothing may escape from here.
             logger.LogDebug("Could not report progress of action {Id}: {Error}", id, ex.Message);
         }
     }
 
+    /// <summary>
+    /// Says how an action went. The hub will not hand the action out again, so this tries a few times at once, and
+    /// a result that still does not get through (the hub restarting, the network down, the agent stopping) is kept
+    /// in <see cref="UnreportedResults"/> and sent again before each later poll.
+    /// </summary>
     private async Task ReportAsync(string id, ActionOutcome outcome, CancellationToken ct)
     {
-        // The hub will not hand the action out again, so try a little harder to say how it went.
-        // If this never gets through, the hub records the action as "no result reported".
-        TimeSpan[] waits = [TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10)];
-        foreach (var wait in waits)
+        var result = outcome.ToResult();
+        foreach (var wait in ReportRetries)
         {
             try
             {
                 await Task.Delay(wait, ct).ConfigureAwait(false);
-                await hub.ReportAsync(id, outcome.ToResult(), ct).ConfigureAwait(false);
+                await hub.ReportAsync(id, result, ct).ConfigureAwait(false);
                 return;
             }
-            catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or OperationCanceledException && !ct.IsCancellationRequested)
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                // The hub no longer awaits it (a hub before 0.8.5 that gave up, or a row trimmed): trying again changes nothing.
+                logger.LogWarning("The hub would not take the result of action {Id}: {Error}", id, ex.Message);
+                return;
+            }
+            catch (Exception ex) when (Stopping(ex, ct))
+            {
+                _unreported.Add(id, result, _time.GetUtcNow());
+                throw;
+            }
+            catch (Exception ex)
             {
                 logger.LogWarning("Could not report the result of action {Id}: {Error}", id, ex.Message);
             }
         }
+
+        _unreported.Add(id, result, _time.GetUtcNow());
+        logger.LogWarning("Keeping the result of action {Id} to send again when the hub can be reached", id);
+    }
+
+    /// <summary>Sends the kept results again. False when the hub still cannot be reached (they stay kept).</summary>
+    private async Task<bool> DeliverUnreportedAsync(CancellationToken ct)
+    {
+        foreach (var entry in _unreported.Pending(_time.GetUtcNow()))
+        {
+            try
+            {
+                await hub.ReportAsync(entry.Id, entry.Result, ct).ConfigureAwait(false);
+                _unreported.Remove(entry.Id);
+                logger.LogInformation("Reported the result of action {Id}, kept since {Since}", entry.Id, entry.FirstFailedAt);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                _unreported.Remove(entry.Id);
+                logger.LogWarning("The hub would not take the kept result of action {Id}: {Error}", entry.Id, ex.Message);
+            }
+            catch (Exception ex) when (!Stopping(ex, ct))
+            {
+                logger.LogDebug("Could not report the kept result of action {Id}: {Error}", entry.Id, ex.Message);
+                return false;
+            }
+        }
+
+        return true;
     }
 }
 
@@ -212,6 +296,7 @@ public static class ActionServices
         services.AddSingleton<ProjectActions>();
         services.AddSingleton<ArchiveActions>();
         services.AddSingleton<ActionExecutor>();
+        services.AddSingleton(_ => new UnreportedResults(UnreportedResults.DefaultFile()));
         // No client-wide timeout: a poll is held open by the hub, and ActionsClient gives every call its own deadline.
         services.AddHttpClient<ActionsClient>(c => c.Timeout = Timeout.InfiniteTimeSpan);
         services.AddHostedService<ActionWorker>();

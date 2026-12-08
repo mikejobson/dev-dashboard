@@ -45,7 +45,7 @@ public sealed class DependencyWorker(
                 {
                     worked = await CheckNextAsync(stoppingToken).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
                 {
                     logger.LogWarning("Dependency check failed: {Error}", ex.Message);
                 }

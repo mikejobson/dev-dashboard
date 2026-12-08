@@ -68,7 +68,19 @@ using (var defaults = typeof(AgentOptions).Assembly.GetManifestResourceStream("a
 
 // Later sources win: appsettings.json < ~/.config/devdash/agent.json < DEVDASH_ env vars < command line.
 var userConfig = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "devdash", "agent.json");
-builder.Configuration.AddJsonFile(userConfig, optional: true, reloadOnChange: false);
+if (AgentExit.AddUserConfig(builder.Configuration, userConfig) is { } configError)
+{
+    // Logging is not set up yet: say it on stderr, and in the service's log folder, where someone will look.
+    Console.Error.WriteLine(configError);
+    if (logDirectory is not null)
+    {
+        using var file = new FileLoggerProvider(logDirectory);
+        file.CreateLogger("DevDash.Agent").LogCritical("{Error}", configError);
+    }
+
+    return AgentExit.ConfigError;
+}
+
 builder.Configuration.AddEnvironmentVariables("DEVDASH_");
 builder.Configuration.AddInMemoryCollection(cli.Overrides);
 
@@ -129,8 +141,15 @@ if (cli.Command == "run")
     var restart = runHost.Services.GetRequiredService<RestartSignal>();
     await runHost.RunAsync();
 
-    // Non-zero after an update or a roll back, so every service manager treats it as "start me again".
-    return restart.Requested ? RestartSignal.ExitCode : 0;
+    // Non-zero after an update or a roll back, so every service manager treats it as "start me again"; and
+    // non-zero when a background loop failed and the host stopped itself, so it is started again too.
+    var exitCode = AgentExit.Code(restart.Requested, runHost.Services.GetServices<IHostedService>());
+    if (exitCode == AgentExit.Failed)
+    {
+        Console.Error.WriteLine("devdash-agent stopped because one of its background tasks failed; see the log above.");
+    }
+
+    return exitCode;
 }
 
 builder.Services.AddUpdater(updateContext);

@@ -59,7 +59,8 @@ public sealed class ActionsClient(HttpClient http, IOptionsMonitor<AgentOptions>
         using var response = await http.SendAsync(request, deadline.Token).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            throw new HttpRequestException($"Hub refused the result for action {actionId}: {(int)response.StatusCode} {response.ReasonPhrase}.");
+            // The status goes with it: 404 means the hub will never take this result, anything else is worth trying again.
+            throw new HttpRequestException($"Hub refused the result for action {actionId}: {(int)response.StatusCode} {response.ReasonPhrase}.", null, response.StatusCode);
         }
     }
 

@@ -268,7 +268,7 @@ public sealed class ArchiveActions(
                 $"Archived {path} to {archivePath} ({manifest.FileCount:N0} files, {Size(manifest.TotalBytes)}; the archive is {Size(manifest.ArchiveBytes)}).",
                 $"Checked: read back {manifest.FileCount + manifest.DirectoryCount + manifest.LinkCount:N0} entries against the folder; SHA-256 {sha}.",
                 plan.Excluded.Count > 0 ? $"Left out as regenerable build output: {string.Join(", ", plan.Excluded.Take(10))}{(plan.Excluded.Count > 10 ? $" and {plan.Excluded.Count - 10} more" : "")}." : "",
-                plan.Skipped.Count > 0 ? $"Links not kept (a zip on Windows cannot hold them, or they lead out of the project): {string.Join(", ", plan.Skipped.Take(10))}." : "",
+                plan.Skipped.Count > 0 ? $"Not in the archive (links a zip on Windows cannot hold or that lead out of the project, and sockets, named pipes and devices, which are not content): {string.Join(", ", plan.Skipped.Take(10))}{(plan.Skipped.Count > 10 ? $" and {plan.Skipped.Count - 10} more" : "")}." : "",
                 $"Then moved {path} to {where}.",
                 .. notes,
             ];

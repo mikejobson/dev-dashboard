@@ -403,6 +403,40 @@ public sealed class ArchiveTests : IDisposable
     }
 
     [Fact]
+    public async Task Sockets_and_named_pipes_are_left_out_never_opened_and_listed_as_skipped()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // neither lives in the Windows file system
+        }
+
+        // A named pipe nobody writes to (opening it would block for ever) and a socket inside .git, where git's
+        // fsmonitor daemon keeps one (opening it fails). Both used to stop every archive of the project.
+        Tool("mkfifo", Path.Combine(Widget, "pipe"));
+        using var socket = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+        socket.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(Path.Combine(Widget, ".git", "s.sock")));
+        socket.Listen();
+        File.WriteAllText(Path.Combine(Widget, "empty.txt"), "");
+
+        var outcome = await Run(await ArchiveOf(Widget)).WaitAsync(TimeSpan.FromMinutes(2));
+
+        Assert.True(outcome.Succeeded, outcome.Output);
+        var manifest = ManifestOf(outcome);
+        Assert.Equal([".git/s.sock (a socket, not content)", "pipe (a named pipe, not content)"], manifest.Skipped.Order(StringComparer.Ordinal));
+        Assert.Contains("named pipe", outcome.Output);
+
+        var listing = Tool("tar", "-tzf", outcome.Archive!.ArchivePath);
+        Assert.DoesNotContain("widget/pipe", listing);
+        Assert.DoesNotContain("s.sock", listing);
+        Assert.Contains("widget/empty.txt", listing); // an empty regular file is still archived
+
+        var restored = await Run(AgentAction.RestoreArchive(outcome.Archive.ArchivePath, manifest.ArchiveSha256, Widget));
+        Assert.True(restored.Succeeded, restored.Output);
+        Assert.Equal("", File.ReadAllText(Path.Combine(Widget, "empty.txt")));
+        Assert.False(Path.Exists(Path.Combine(Widget, "pipe")));
+    }
+
+    [Fact]
     public async Task A_file_written_while_archiving_stops_it()
     {
         var archives = Archives();

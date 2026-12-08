@@ -136,4 +136,26 @@ public class PruningTests
         await using var after = await DbAsync(hub);
         Assert.Equal(["archived", "failed-recently", "still-gone", "still-running"], (await after.RemovedProjects.Select(r => r.Name).ToListAsync()).Order());
     }
+
+    [Fact]
+    public async Task Action_buttons_do_not_load_T3_prompts_and_are_not_crowded_out_by_them()
+    {
+        using var hub = await HubAsync();
+        await using (var db = await DbAsync(hub))
+        {
+            // 250 T3 starts with long prompts after the push: they used to fill the newest 200 and hide it.
+            db.AgentActions.Add(new AgentActionEntity { MachineId = "laptop", MachineName = "laptop-host", Kind = AgentActionKind.Push, ActionJson = "push-json", CommandLine = "git push", QueuedBy = "me", Status = AgentActionStatus.Queued, QueuedAt = Now });
+            await db.SaveChangesAsync();
+            db.AgentActions.AddRange(Enumerable.Range(0, 250).Select(i => new AgentActionEntity
+            {
+                MachineId = "laptop", Kind = AgentActionKind.StartT3Thread, ActionJson = $"t3-{i}-" + new string('p', 2000), CommandLine = "a prompt", Status = AgentActionStatus.Queued, QueuedAt = Now,
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        var shown = await hub.Services.GetRequiredService<ActionQueue>().ShownOnFindingsAsync();
+
+        var row = Assert.Single(shown).Value;
+        Assert.Equal(("laptop", "push-json", "laptop-host", "me", AgentActionStatus.Queued), (row.MachineId, row.ActionJson, row.MachineName, row.QueuedBy, row.Status));
+    }
 }

@@ -48,6 +48,7 @@ public sealed class BackupTests : IDisposable
         var factory = new HubFactory { Time = clock, DatabaseFile = databaseFile };
         factory.Settings["Hub:DataDirectory"] = dataDirectory;
         factory.Settings["Hub:Backup:Keep"] = keep.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        factory.Settings["Hub:Backup:Enabled"] = "true";
         return factory;
     }
 

@@ -650,14 +650,24 @@ public sealed class ActionQueue(
     }
 
     /// <summary>
-    /// The latest action per (machine, action) that is still worth showing on a finding: anything
-    /// pending, and anything that finished in the last few minutes.
+    /// The latest action per (machine, action) that is still worth showing on a finding or beside an action button
+    /// (<see cref="ActionBoard"/>): anything pending, and anything that finished in the last few minutes.
     /// </summary>
     public async Task<IReadOnlyDictionary<(string MachineId, string ActionJson), AgentActionEntity>> ShownOnFindingsAsync(CancellationToken ct = default)
     {
         var cutoff = time.GetUtcNow() - ShownOnFindingFor;
         var result = new Dictionary<(string, string), AgentActionEntity>();
-        foreach (var row in await RecentAsync(refreshes: false, 200, ct))
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+
+        // Every page with an action button asks for this. T3 starts are never shown through it (their button has
+        // its own record) and carry the whole prompt in their JSON, so they are left out with the refreshes; they
+        // would also push the actions that are shown out of the newest 200.
+        var rows = await db.AgentActions.AsNoTracking()
+            .Where(a => a.Kind != AgentActionKind.Refresh && a.Kind != AgentActionKind.StartT3Thread)
+            .OrderByDescending(a => a.Id)
+            .Take(200)
+            .ToListAsync(ct);
+        foreach (var row in rows)
         {
             if (row.IsPending || row.CompletedAt >= cutoff)
             {

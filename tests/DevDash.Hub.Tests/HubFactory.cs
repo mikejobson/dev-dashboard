@@ -103,6 +103,10 @@ public sealed class HubFactory : WebApplicationFactory<Program>
         builder.UseSetting("ConnectionStrings:DevDash", DatabaseFile is null ? _connectionString : $"Data Source={DatabaseFile};Pooling=False");
         builder.UseSetting("GitHub:Enabled", "false");
         builder.UseSetting("Auth:RequireLoopback", RequireLoopback ? "true" : "false");
+
+        // No maintenance worker runs in tests (below), so no daily backup is ever made: with daily backups on,
+        // any test that moves the clock on two days would also get a "backup failed" alert. Settings can turn it on.
+        builder.UseSetting("Hub:Backup:Enabled", "false");
         foreach (var (key, value) in Settings)
         {
             builder.UseSetting(key, value);

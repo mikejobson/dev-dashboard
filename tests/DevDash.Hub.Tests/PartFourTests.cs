@@ -267,9 +267,9 @@ public class PartFourPageTests
 
     private static MachineSnapshot Snapshot()
     {
-        var snapshot = HubFactory.Snapshot(version: "0.6.0", refresh: true);
+        var snapshot = HubFactory.Snapshot(version: "0.6.0", refresh: true, now: Now);
         var widget = snapshot.Entries[0];
-        var today = DateOnly.FromDateTime(DateTime.Now);
+        var today = DateOnly.FromDateTime(Now.ToLocalTime().DateTime); // the hub's "today" on the same fixed clock
         return snapshot with
         {
             Machine = snapshot.Machine with
@@ -326,7 +326,8 @@ public class PartFourPageTests
 
     private static async Task<HubFactory> SeededAsync(MachineSnapshot? snapshot = null)
     {
-        var factory = new HubFactory();
+        // The hub's clock is pinned to Now, so the commits "today" stay today if the clock passes midnight mid-test.
+        var factory = new HubFactory { Time = new FixedClock(Now) };
         var agent = factory.CreateAgentClient(await factory.IssueKeyAsync());
         (await agent.PostAsync("/api/v1/snapshots", JsonContent.Create(snapshot ?? Snapshot(), options: SnapshotSchema.JsonOptions))).EnsureSuccessStatusCode();
         return factory;
@@ -481,6 +482,11 @@ public class PartFourPageTests
 
         Assert.Empty(await queue.RecentAsync(refreshes: false, 50));
         Assert.Empty(await queue.RecentAsync(refreshes: true, 50));
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 }
 

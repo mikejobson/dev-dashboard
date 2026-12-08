@@ -729,22 +729,70 @@ public sealed class UpdateTests : IDisposable
     public async Task The_watchdog_leaves_a_confirmed_update_alone()
     {
         var installation = await UpdatedAsync();
-        // 3 s of real time: long enough that a slow CI runner confirms before the deadline (0.002 min
-        // raced on ubuntu-latest), short enough that the test still waits out the watchdog quickly.
-        // The watchdog waits on the real clock, so the guard's deadline must be measured from now too: a
-        // fixed T0 puts the deadline in the past and the watchdog rolls back before the test confirms.
-        var guard = Guard(installation, "1.2.0", new TestClock(DateTimeOffset.UtcNow), new UpdateOptions { VerifyMinutes = 0.05 });
+        // No real deadline to race: the watchdog's wait only ends when the test says so, after it confirms.
+        var guard = Guard(installation, "1.2.0", new TestClock(T0));
         guard.OnStart();
         var lifetime = new FakeLifetime();
         var restart = new RestartSignal(lifetime, new UpdateContext(installation, null, "1.2.0", _site.Trust), NullLogger<RestartSignal>.Instance);
-        using var watchdog = new UpdateWatchdog(guard, restart, TimeProvider.System, NullLogger<UpdateWatchdog>.Instance);
+        var time = new ManualTimers(T0);
+        using var watchdog = new UpdateWatchdog(guard, restart, time, NullLogger<UpdateWatchdog>.Instance);
 
         await watchdog.StartAsync(CancellationToken.None);
+        await time.TimerCreated.WaitAsync(TimeSpan.FromSeconds(20)); // the watchdog is waiting for the deadline
         Assert.NotNull(guard.Confirm());
+        time.FireAll(); // the deadline passes
         await watchdog.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(20));
 
         Assert.False(restart.Requested);
         Assert.Equal("1.2.0", FakeRelease.VersionAt(installation.ConsoleBinary));
+    }
+
+    /// <summary>A fixed clock whose timers fire only when <see cref="FireAll"/> is called.</summary>
+    private sealed class ManualTimers(DateTimeOffset now) : TimeProvider
+    {
+        private readonly List<(TimerCallback Callback, object? State)> _timers = [];
+        private readonly TaskCompletionSource _created = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task TimerCreated => _created.Task;
+
+        public override DateTimeOffset GetUtcNow() => now;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            lock (_timers)
+            {
+                _timers.Add((callback, state));
+            }
+
+            _created.TrySetResult();
+            return new NoTimer();
+        }
+
+        public void FireAll()
+        {
+            (TimerCallback Callback, object? State)[] due;
+            lock (_timers)
+            {
+                due = [.. _timers];
+                _timers.Clear();
+            }
+
+            foreach (var (callback, state) in due)
+            {
+                callback(state);
+            }
+        }
+
+        private sealed class NoTimer : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+            public void Dispose()
+            {
+            }
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
     }
 
     private sealed class FakeLifetime : Microsoft.Extensions.Hosting.IHostApplicationLifetime

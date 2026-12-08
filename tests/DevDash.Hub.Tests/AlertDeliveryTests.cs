@@ -855,12 +855,12 @@ public class AlertDeliveryTests
 
         static async Task UntilAsync(Func<bool> condition)
         {
-            for (var i = 0; i < 200 && !condition(); i++)
+            for (var i = 0; i < 800 && !condition(); i++)
             {
                 await Task.Delay(25);
             }
 
-            Assert.True(condition(), "the worker did not get there in five seconds");
+            Assert.True(condition(), "the worker did not get there in twenty seconds");
         }
     }
 

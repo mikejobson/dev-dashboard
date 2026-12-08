@@ -786,6 +786,7 @@ public sealed class ActionQueue(
     /// Why the hub will not ask for this clone, or null. It must put back a project this hub saw removed
     /// from that folder on that machine, the folder must be free, and the URL must be one of that
     /// project's remotes: recorded with the removal, or reported now by a machine that still has the repo.
+    /// With no removal to undo, it is a "Clone here" and <see cref="CloneHere.Refusal"/> decides.
     /// </summary>
     private async Task<string?> CloneRefusalAsync(MachineView machine, AgentAction action, CancellationToken ct)
     {
@@ -796,7 +797,8 @@ public sealed class ActionQueue(
             .FirstOrDefaultAsync(ct);
         if (tombstone is null)
         {
-            return $"Nothing was removed from {action.RepoPath} on {machine.Machine.Hostname}, so there is nothing to clone back.";
+            // Not a clone back: "Clone here" on the Local page, a hosted repo another machine has (§31), with its own rules.
+            return CloneHere.Refusal(machine, action, snapshots.Machines);
         }
 
         if (RepoIdentity.Flatten(machine.Snapshot.Entries).Any(e => e.Path == action.RepoPath))

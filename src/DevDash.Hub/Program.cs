@@ -94,6 +94,7 @@ builder.Services.AddSingleton<RefreshService>();
 builder.Services.AddScoped<RefreshBoard>();
 builder.Services.AddSingleton<TombstoneStore>();
 builder.Services.AddScoped<ActionBoard>();
+builder.Services.AddScoped<CatchUpBoard>(); // "bring up to date" batches on the Local page (§31)
 builder.Services.AddHostedService<ActionExpiryService>();
 builder.Services.AddSingleton<FindingsService>();
 builder.Services.AddSingleton<SafetyService>();

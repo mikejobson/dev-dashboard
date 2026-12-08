@@ -517,11 +517,47 @@ public sealed record GitState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<RemoteBranchInfo>? RemoteBranches { get; init; }
 
+    /// <summary>
+    /// A merge, rebase, cherry-pick, revert, <c>git am</c> or bisect left in progress in this working tree, and an
+    /// <c>index.lock</c> left behind: read from a few files in its git folder. Null when there is neither, and from
+    /// agents before 0.9.0.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GitOperationState? InProgress { get; init; }
+
     [JsonIgnore]
     public int DirtyCount => Staged + Unstaged + Conflicted;
 
     [JsonIgnore]
     public bool IsDirty => DirtyCount > 0;
+}
+
+/// <summary>What git is in the middle of in one working tree (<see cref="GitState.InProgress"/>).</summary>
+public sealed record GitOperationState
+{
+    public const string Merge = "merge";
+    public const string Rebase = "rebase";
+    public const string CherryPick = "cherry-pick";
+    public const string Revert = "revert";
+    public const string Am = "am";
+    public const string Bisect = "bisect";
+
+    /// <summary>One of the constants above, or null when only a lock is left.</summary>
+    public string? Operation { get; init; }
+
+    /// <summary>When <c>index.lock</c> was last written, when there is one. Git commands that write the index fail while it is there.</summary>
+    public DateTimeOffset? IndexLockSince { get; init; }
+
+    [JsonIgnore]
+    public bool HasOperation => Operation is not null;
+
+    /// <summary>"merge", "rebase", "cherry-pick", "revert", "git am", "bisect": for "a merge is in progress".</summary>
+    public string Describe() => Operation switch
+    {
+        Am => "git am",
+        null => "git operation",
+        { } other => other,
+    };
 }
 
 public sealed record CommitInfo

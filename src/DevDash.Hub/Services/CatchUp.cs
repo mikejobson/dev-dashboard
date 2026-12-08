@@ -59,7 +59,7 @@ public static class CatchUp
                 var name = clone.IsLinkedWorktree || mine.Count(c => !c.IsLinkedWorktree) > 1 ? $"{row.Name} ({clone.DisplayName})" : row.Name;
                 var offer = pulls.FirstOrDefault(o => o.Branch == branch && SameRepository(mine, o, clone));
                 var through = offer is null ? null : mine.FirstOrDefault(c => DevDash.Core.RepoIdentity.SamePath(c.Entry.Path, offer.RepoPath));
-                var reason = Reason(clone, git, offer, through);
+                var reason = Reason(clone, git, offer, through, now);
                 if (reason is not null)
                 {
                     skipped.Add(new CatchUpSkip(row.Key, name, branch, reason));
@@ -77,7 +77,7 @@ public static class CatchUp
     }
 
     /// <summary>Why a working tree whose branch is behind is left out, or null when its pull is offered.</summary>
-    private static string? Reason(CloneView clone, GitState git, SyncOffer? offer, CloneView? through)
+    private static string? Reason(CloneView clone, GitState git, SyncOffer? offer, CloneView? through, DateTimeOffset now)
     {
         if (clone.Entry.StaleSince is not null || through?.Entry.StaleSince is not null)
         {
@@ -87,6 +87,11 @@ public static class CatchUp
         if (clone.Entry.Error is { } error)
         {
             return $"It could not be read: {error}";
+        }
+
+        if (GitBusy.Blocker(git, clone.Machine.Snapshot.ScannedAt, now) is { } busy)
+        {
+            return busy;
         }
 
         if (git.Conflicted > 0)

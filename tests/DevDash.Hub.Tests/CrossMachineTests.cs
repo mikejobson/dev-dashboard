@@ -281,6 +281,35 @@ public class CrossMachineTests
         Assert.Empty(plan.Skipped);
     }
 
+    [Fact]
+    public void Bring_up_to_date_leaves_out_a_repo_mid_merge_or_with_a_stale_index_lock_and_says_why()
+    {
+        var merging = Behind("merging", 2) with { Git = Behind("merging", 2).Git! with { InProgress = new GitOperationState { Operation = GitOperationState.Rebase } } };
+        var locked = Behind("locked", 1) with { Git = Behind("locked", 1).Git! with { InProgress = new GitOperationState { IndexLockSince = Now.AddHours(-2) } } };
+        var busyNow = Behind("busy-now", 1) with { Git = Behind("busy-now", 1).Git! with { InProgress = new GitOperationState { IndexLockSince = Now.AddMinutes(-1) } } };
+
+        var plan = CatchUp.Plan(Alpha, [Repo("merging", Alpha, merging), Repo("locked", Alpha, locked), Repo("busy-now", Alpha, busyNow)], online: true, Now);
+
+        Assert.Equal("busy-now", Assert.Single(plan.Items).Name); // a lock a minute old is a git running now, not a leftover
+        var reasons = plan.Skipped.ToDictionary(s => s.Name, s => s.Reason);
+        Assert.Equal("A rebase is in progress there. Finish or abort it first.", reasons["merging"]);
+        Assert.Contains("index.lock has been there since 2h ago", reasons["locked"]);
+    }
+
+    [Theory]
+    [InlineData(GitOperationState.Merge, null, "merge in progress")]
+    [InlineData(GitOperationState.Am, null, "git am in progress")]
+    [InlineData(GitOperationState.Bisect, 30, "bisect in progress|stale index.lock")]
+    [InlineData(null, 30, "stale index.lock")]
+    [InlineData(null, 2, "")]
+    public void A_working_tree_says_what_git_is_in_the_middle_of(string? operation, int? lockMinutes, string chips)
+    {
+        var git = Git() with { InProgress = new GitOperationState { Operation = operation, IndexLockSince = lockMinutes is { } m ? Now.AddMinutes(-m) : null } };
+
+        Assert.Equal(chips, string.Join("|", GitBusy.Chips(git, Now, Now).Select(c => c.Text)));
+        Assert.Empty(GitBusy.Chips(Git(), Now, Now)); // an agent before 0.9.0 sends nothing
+    }
+
     // ---- clone here --------------------------------------------------------------------------------
 
     [Fact]

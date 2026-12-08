@@ -244,6 +244,33 @@ public class CrossMachinePageTests
         Assert.Contains("Fast-forward 1 repo on beta whose checked-out branch is behind its upstream. You see the list and confirm first.", html);
     }
 
+    [Fact]
+    public async Task A_merge_left_in_progress_shows_on_local_and_on_the_repo_page()
+    {
+        var (factory, clock) = await SeededAsync();
+        using var _f = factory;
+        var store = factory.Services.GetRequiredService<SnapshotStore>();
+        await store.IngestAsync(new MachineSnapshot
+        {
+            Machine = Machine("beta", cloneHere: true),
+            ScannedAt = clock.Now,
+            Roots = ["/dev"],
+            Entries = [Repo("widget", Git("widget", sha: ShaB, behind: 2) with { InProgress = new GitOperationState { Operation = GitOperationState.Merge, IndexLockSince = clock.Now.AddHours(-1) } })],
+        });
+
+        foreach (var page in (string[])["/local", "/repo?key=github.com%2Facme%2Fwidget"])
+        {
+            var html = await PageAsync(factory, page);
+            Assert.Contains(">merge in progress</span>", html);
+            Assert.Contains(">stale index.lock</span>", html);
+        }
+
+        // widget was beta's only repo behind; now that it is mid-merge, there is nothing to bring up to date, only the reason.
+        var local = await PageAsync(factory, "/local");
+        Assert.DoesNotContain(">Bring up to date (", local);
+        Assert.Contains(">1 behind, by hand</button>", local);
+    }
+
     private sealed class Login : AuthenticationStateProvider
     {
         public override Task<AuthenticationState> GetAuthenticationStateAsync() =>

@@ -107,6 +107,15 @@ public sealed partial class ModalTests : IDisposable
         Assert.Contains("entry.returnTo.focus()", js);
     }
 
+    [Fact]
+    public void A_dialog_opened_from_a_table_cell_does_not_inherit_its_alignment()
+    {
+        // Forget, Revoke and Run sit in right-aligned, nowrap cells; the dialog renders inside them.
+        var css = File.ReadAllText(Path.Combine(RepoRoot(), "src", "DevDash.Hub", "wwwroot", "app.css"));
+
+        Assert.Contains(".modal-backdrop { text-align: left; white-space: normal; font-weight: normal; }", css);
+    }
+
     internal static string RepoRoot()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)

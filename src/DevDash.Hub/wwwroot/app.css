@@ -277,6 +277,8 @@ button.run { color: var(--accent); border-color: var(--accent); background: var(
 .modal-actions button { padding: 7px 14px; font-size: 13px; }
 /* Focus goes to the dialog itself when it opens (modal.js), so its heading is read out; it needs no ring. */
 .modal:focus { outline: none; }
+/* A dialog opened from a right-aligned or nowrap table cell (Forget, Revoke, Run) must not inherit either. */
+.modal-backdrop { text-align: left; white-space: normal; font-weight: normal; }
 button:disabled { opacity: .55; cursor: default; }
 
 /* ---- refresh ---- */

@@ -1,0 +1,47 @@
+name: Bug report
+description: Something in the hub or the agent does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please leave out your tailnet and host names, email addresses, keys and tokens
+        (replace them with placeholders such as `devdash.your-tailnet.ts.net`). Security problems go to
+        [private vulnerability reporting](https://github.com/mikejobson/dev-dashboard/security/advisories/new), not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: hub-version
+    attributes:
+      label: Hub version
+      description: Shown on every page of the dashboard as "Hub 0.8.3", or the image tag you run.
+      placeholder: 0.8.3
+  - type: input
+    id: agent-version
+    attributes:
+      label: Agent version and OS
+      description: "`devdash-agent --version`, and the machine's OS and CPU."
+      placeholder: devdash-agent 0.8.3, macOS 15 on Apple silicon
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part
+      options:
+        - Hub (dashboard, Docker, Tailscale)
+        - Agent (scanning, actions, install, updates)
+        - Install scripts
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The relevant lines of `devdash-agent logs` or `docker compose logs hub`, with names and secrets replaced.
+      render: text

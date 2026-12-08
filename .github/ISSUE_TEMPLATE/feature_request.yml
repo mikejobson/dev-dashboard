@@ -1,0 +1,21 @@
+name: Idea or feature request
+description: Something DevDash could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would it help with
+      description: The situation you are in and what is missing or awkward today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you have in mind
+      description: How it could work. Rough is fine.
+  - type: textarea
+    id: safety
+    attributes:
+      label: Does it change anything on a machine?
+      description: If it would make the agent write, delete or run something, say what. Those need to be typed, opt-in actions (see docs/actions.md).

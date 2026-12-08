@@ -118,7 +118,7 @@ else if (shown.Count > 0)
 {
     var isOpen = open.Contains(group.Key);
     var offline = Presence.Offline(Snapshots, group.MachineId, Now);
-    <section class="rule repo-group @(isOpen ? "open" : "") @(offline is null ? "" : "offline")" @key="group.Key">
+    <section class="@($"rule repo-group{(isOpen ? " open" : "")}{(offline is null ? "" : " offline")}")" @key="group.Key">
         <button type="button" class="rule-head" aria-expanded="@isOpen" @onclick="() => Toggle(group.Key)">
             <span class="chevron" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
             <span class="dot @Fmt.SeverityClass(group.Worst)"></span>

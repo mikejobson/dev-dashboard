@@ -904,15 +904,10 @@ public sealed class ProjectActionTests : IDisposable
         Assert.Contains("already has everything", again.Output);
     }
 
-    [Fact]
+    [UnixFact("a shell script wraps git to slow its merge down")]
     public async Task A_slow_fast_forward_gets_the_write_timeout_not_the_read_one()
     {
         // A git that takes 4 seconds over a merge, as a large checkout, Git LFS or a virus scanner can, and is quick otherwise.
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         var wrapper = Path.Combine(_root, "slow-git.sh");
         File.WriteAllText(wrapper, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = merge ] && sleep 4; done\nexec git \"$@\"\n");
         File.SetUnixFileMode(wrapper, (UnixFileMode)Convert.ToInt32("755", 8));

@@ -8,20 +8,15 @@ namespace DevDash.Core.Tests.Agent;
 /// How <see cref="GitRunner"/> and <see cref="ProcessToolRunner"/> start, stop and read a program (0.9.0): a write
 /// is not cut off when the agent stops, a write that must be stopped is asked first, and output a leftover child
 /// holds open is not waited for for ever. "git" here is a small shell script in the test's own temp folder, so these
-/// run on macOS and Linux only; on Windows they return at once (there is no SIGTERM there, and no sh to fake git with).
+/// run on macOS and Linux only (there is no SIGTERM on Windows either, and no sh to fake git with).
 /// </summary>
 public sealed class GitProcessTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("devdash-gitproc-").FullName;
 
     /// <summary>A stand-in for git: a shell script that ignores its arguments and runs <paramref name="body"/> in the working directory.</summary>
-    private string? FakeGit(string body)
+    private string FakeGit(string body)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return null;
-        }
-
         var path = Path.Combine(_root, $"git-{Guid.NewGuid():N}.sh");
         File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
         File.SetUnixFileMode(path, (UnixFileMode)Convert.ToInt32("755", 8));
@@ -30,13 +25,10 @@ public sealed class GitProcessTests : IDisposable
 
     private string Folder(string name) => Directory.CreateDirectory(Path.Combine(_root, name)).FullName;
 
-    [Fact]
+    [UnixFact("a shell script stands in for git, and stopping gently is SIGTERM")]
     public async Task A_write_running_when_the_agent_stops_is_left_to_finish()
     {
-        if (FakeGit("sleep 2\necho done > marker") is not { } fake)
-        {
-            return;
-        }
+        var fake = FakeGit("sleep 2\necho done > marker");
 
         var dir = Folder("write");
         using var stopping = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
@@ -47,13 +39,10 @@ public sealed class GitProcessTests : IDisposable
         Assert.True(File.Exists(Path.Combine(dir, "marker")), "git was not stopped part-way");
     }
 
-    [Fact]
+    [UnixFact("a shell script stands in for git, and stopping gently is SIGTERM")]
     public async Task A_write_that_outlasts_the_grace_is_stopped_and_the_stop_goes_through()
     {
-        if (FakeGit("trap 'echo term > marker; exit 143' TERM\nsleep 20 &\nwait") is not { } fake)
-        {
-            return;
-        }
+        var fake = FakeGit("trap 'echo term > marker; exit 143' TERM\nsleep 20 &\nwait");
 
         var dir = Folder("grace");
         using var stopping = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
@@ -65,13 +54,10 @@ public sealed class GitProcessTests : IDisposable
         Assert.Equal("term", File.ReadAllText(Path.Combine(dir, "marker")).Trim());
     }
 
-    [Fact]
+    [UnixFact("a shell script stands in for git, and stopping gently is SIGTERM")]
     public async Task A_read_is_stopped_at_once_when_the_agent_stops()
     {
-        if (FakeGit("sleep 2\necho done > marker") is not { } fake)
-        {
-            return;
-        }
+        var fake = FakeGit("sleep 2\necho done > marker");
 
         var dir = Folder("read");
         using var stopping = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
@@ -83,13 +69,10 @@ public sealed class GitProcessTests : IDisposable
         Assert.False(File.Exists(Path.Combine(dir, "marker")));
     }
 
-    [Fact]
+    [UnixFact("a shell script stands in for git, and stopping gently is SIGTERM")]
     public async Task A_write_that_times_out_gets_SIGTERM_first_so_git_can_remove_its_locks()
     {
-        if (FakeGit("trap 'echo term > marker; exit 143' TERM\nsleep 20 &\nwait") is not { } fake)
-        {
-            return;
-        }
+        var fake = FakeGit("trap 'echo term > marker; exit 143' TERM\nsleep 20 &\nwait");
 
         var dir = Folder("term");
         var result = await new GitRunner(fake).ExecuteAsync(dir, ["merge", "--ff-only", "@{u}"], TimeSpan.FromMilliseconds(500), CancellationToken.None, write: true);
@@ -98,14 +81,11 @@ public sealed class GitProcessTests : IDisposable
         Assert.Equal("term", File.ReadAllText(Path.Combine(dir, "marker")).Trim());
     }
 
-    [Fact]
+    [UnixFact("a shell script stands in for git, and stopping gently is SIGTERM")]
     public async Task A_write_killed_part_way_names_the_lock_file_it_left()
     {
         // Ignores SIGTERM, as a git stuck in a system call might: it is killed, and the lock stays.
-        if (FakeGit("trap '' TERM\ntouch .git/index.lock\nsleep 20") is not { } fake)
-        {
-            return;
-        }
+        var fake = FakeGit("trap '' TERM\ntouch .git/index.lock\nsleep 20");
 
         var dir = Folder("lock");
         Directory.CreateDirectory(Path.Combine(dir, ".git"));
@@ -132,14 +112,11 @@ public sealed class GitProcessTests : IDisposable
         Assert.Null(GitRunner.LeftoverLock(Folder("not-a-repo")));
     }
 
-    [Fact]
+    [UnixFact("a shell script stands in for git, and stopping gently is SIGTERM")]
     public async Task Output_a_leftover_child_holds_open_is_given_up_soon_after_git_exits()
     {
         // The shape of a credential helper daemon, or an ssh ControlPersist master: started by git, outliving it, holding its stdout.
-        if (FakeGit("sleep 20 &\necho partial\nexit 0") is not { } fake)
-        {
-            return;
-        }
+        var fake = FakeGit("sleep 20 &\necho partial\nexit 0");
 
         var runner = new GitRunner(fake) { DrainTimeout = TimeSpan.FromSeconds(1) };
         var watch = Stopwatch.StartNew();
@@ -153,13 +130,10 @@ public sealed class GitProcessTests : IDisposable
         Assert.Contains("still holds its output", result.StdErr);
     }
 
-    [Fact]
+    [UnixFact("a shell script stands in for git, and stopping gently is SIGTERM")]
     public async Task Output_that_closes_with_the_program_is_read_in_full()
     {
-        if (FakeGit("echo all of it\nexit 0") is not { } fake)
-        {
-            return;
-        }
+        var fake = FakeGit("echo all of it\nexit 0");
 
         var result = await new GitRunner(fake) { DrainTimeout = TimeSpan.FromSeconds(1) }.ExecuteAsync(Folder("full"), ["worktree", "prune"], TimeSpan.FromMinutes(1), CancellationToken.None);
 
@@ -167,14 +141,9 @@ public sealed class GitProcessTests : IDisposable
         Assert.Equal("all of it", result.StdOut.Trim());
     }
 
-    [Fact]
+    [UnixFact("/bin/sh starts the child that holds the output")]
     public async Task A_tool_whose_child_holds_its_output_is_not_waited_for_for_ever()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         var runner = new ProcessToolRunner { DrainTimeout = TimeSpan.FromSeconds(1) };
         var watch = Stopwatch.StartNew();
         var result = await runner.RunAsync(new ToolCommand("/bin/sh", ["-c", "sleep 20 & echo started"]), TimeSpan.FromMinutes(1), CancellationToken.None);

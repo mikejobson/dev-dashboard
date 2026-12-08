@@ -56,14 +56,9 @@ public sealed class RecycleBinTests
         Assert.NotNull(RecycleBinPaths.TooLong(app, [app + @"\" + new string('a', fits)]));
     }
 
-    [Fact]
+    [WindowsFact("the Recycle Bin")]
     public void On_Windows_a_folder_too_deep_for_the_bin_is_left_where_it_is()
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         var root = Directory.CreateTempSubdirectory("devdash-bin-").FullName;
         try
         {

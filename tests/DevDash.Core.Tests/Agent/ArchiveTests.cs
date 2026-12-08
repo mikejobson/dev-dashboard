@@ -402,14 +402,9 @@ public sealed class ArchiveTests : IDisposable
         Assert.Null(outcome.Archive);
     }
 
-    [Fact]
+    [UnixFact("neither a named pipe nor a socket lives in the Windows file system")]
     public async Task Sockets_and_named_pipes_are_left_out_never_opened_and_listed_as_skipped()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return; // neither lives in the Windows file system
-        }
-
         // A named pipe nobody writes to (opening it would block for ever) and a socket inside .git, where git's
         // fsmonitor daemon keeps one (opening it fails). Both used to stop every archive of the project.
         Tool("mkfifo", Path.Combine(Widget, "pipe"));

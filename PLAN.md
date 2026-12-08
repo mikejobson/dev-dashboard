@@ -1621,3 +1621,98 @@ long-poll tests' wall-clock upper bounds are 20 seconds; the Part Four page test
 **Not done.** The `--no-deps` help text in `AgentCli.cs`/`ServiceCli.cs` still says it stops
 `dotnet list package`, which the agent no longer runs (product code owned by the other branches).
 Screenshots: a marked place in the README.
+
+## 30. Hub UI: confirmations, dialogs and usability (0.9.0)
+
+From a review of the web UI. One person uses the hub, with a tab or two open all day and sometimes a
+phone; these fix the places where that person could lose something, or be misled, and the rough edges
+after that.
+
+**Irreversible buttons ask first.** Forgetting a machine (deletes its last scan and its History
+figures), forgetting a removed or archived project, revoking an agent key and revoking an MCP token
+were one click. They now go through `ConfirmButton`, whose dialog says what is lost and what is not.
+Forgetting an archived project is the sharpest: that row is the hub's only record of the archive, so
+afterwards Restore is no longer offered; the dialog says so and gives the archive's path, which stays
+on the machine. The confirm button of these dialogs is a filled red (`button.primary.danger`).
+
+**One dialog.** Every dialog was its own copy of the same markup, and a click that reached the
+backdrop closed it, which threw away a long edited prompt or a typed restore path, including when a
+text selection started inside and the mouse was let go outside. `aria-modal="true"` was declared but
+focus stayed behind and Escape did nothing. `Shared/Modal.razor` is now the only dialog (a test fails
+if another `.razor` file grows its own, the command palette apart). Its heading names it
+(`aria-labelledby`); `wwwroot/modal.js` moves focus into it (the dialog itself, or a field marked
+`autofocus`, so Enter cannot confirm by accident), keeps Tab inside, closes it on Escape and gives
+focus back to what opened it. A press on the backdrop closes it only when the press started and ended
+on the backdrop and nothing in the dialog has had an `input` or `change` event. The server never
+handles a backdrop click; closing always goes through the caller's `OnClose`, so each dialog's own
+Cancel logic still runs. Each dialog kept its wording. bUnit was added to the hub tests so components
+can be rendered with the hub's services (`ComponentHost`) and clicked.
+
+**Offline machines say so.** A machine that had been off for days looked live except for a grey dot.
+Wherever its data is shown (Safety, Cleanup rows and repo groups, the repo page's clones, the Overview's
+Today list and Running servers) the words "offline · seen 3d ago" sit beside its name (`Presence`,
+`OfflineNote`), and its rows are muted with colour, not opacity, which would also fade a dialog
+opened from the row. The Overview tiles that count from scans say how much of the count comes from
+offline machines ("1 from offline machines"). The Local page is left to the cross-machine work.
+
+**A handler cannot end the session.** "Start in T3" on the Issues page reads the issue's comments
+first; a GitHub timeout is a `TaskCanceledException`, which `IssueWorker` did not catch, and with no
+`ErrorBoundary` any exception in a handler showed "An unhandled error has occurred". The comment read
+now treats a timeout (but not the caller's own cancellation) like any failed read, and a manual start
+says in the dialog that the comments are missing. The button says "Reading the issue…" while it works,
+ignores a second click, and says a failure beside itself. `MainLayout` wraps the page in an
+`ErrorBoundary` whose message has Try again (`Recover`) and Reload; moving to another page recovers it.
+
+**A failed live refresh is said.** `LivePage` caught everything on a refresh, assuming the circuit
+had gone, so a page whose load threw stopped updating silently. Now only disconnects (a disposed page,
+`JSDisconnectedException`, `ObjectDisposedException`, cancellation) are ignored; anything else is
+logged and reported to a `LiveStatus` the layout cascades to the page, which shows "Could not refresh
+this page at 10:42: …" with Try again until a refresh works or the page changes.
+
+**Contrast.** In the dark theme, primary buttons were white on `#6cb6ff` (2.2:1) and the error bar
+white on `#f85149` (3.4:1). Text on the accent is `--on-accent` (`#0e1116`, 8.8:1; white in the light
+theme, 5.2:1), and filled reds use `--danger-strong` (`#b62324` with white, 6.5:1; the light theme's
+`#cf222e` as before, 5.4:1). `ContrastTests` computes the ratios from `app.css`. The reconnect
+dialog used the template's white background with the page's light text in the dark theme; it uses
+the page's colours now.
+
+**Phones and keyboards.** Why a button is greyed out lived in a `title` tooltip, which a phone or a
+keyboard cannot reach. A click or tap on a blocked button now writes the reason beside it
+(`WhyNot`, `role="status"`; a second tap hides it), on the action, archive, restore, T3, refresh and
+Safety remove buttons. A "failed on X" chip with the agent's output is a button that opens the output
+beside it (`OutputChip`). Under `@media (pointer: coarse)` buttons are at least 40 px high, chip
+buttons 32 px, and compact icon buttons 40 px wide (they were about 31, 22 and 26 px).
+
+**Sleep and reconnect.** There were no `CircuitOptions`, so a dropped circuit was kept about three
+minutes, and a laptop that slept came back to an empty page: a half-written prompt, unsaved Alerts
+and Issues settings, open Cleanup groups, and a just-issued key or token that "cannot be shown
+again". `DisconnectedCircuitRetentionPeriod` is 12 hours (20 circuits at most), cheap for one person.
+The reconnect script already retries when the tab becomes visible; when the server has dropped the
+session it now tries `Blazor.resumeCircuit()` before reloading. A new key or token stays on screen
+until Done is pressed, as before; it is not saved anywhere else, so a hub restart or a reload still
+loses it, which is the point of showing it once.
+
+**One count, one name.** The Overview's review tile counts review requests as the nav badge and the
+GitHub page do (`NavCounts.GitHub`, without bot drafts idle for weeks). GitHub's issues assigned to
+or mentioning me are labelled "My issues" on the repo page and the Overview, apart from every open
+issue of the tracked repos on the Issues page and its badge. (The Local page's "N issues" chip is the
+cross-machine work's to relabel.) The palette lists the Claude / MCP page. Open in T3 was queued
+straight from the palette but confirmed on the pages; the rule is now the palette's: an action that
+changes nothing and only opens a window (Open in T3), like a refresh, is queued on the click
+(`ActionButton Direct`); everything that changes a repository or a machine is confirmed.
+
+**Smaller fixes.** The Issues page said "Waiting for the first GitHub poll…" for ever with no token;
+it now shows the poll's error, as the GitHub page does. A copy button clicked twice within 1.4 s kept
+"Copied" as its label; the label is kept in `data-copy-label` and one timer per button is restarted.
+
+**Refresh cost.** `LivePage.TickWhile` re-rendered the whole page every second while a refresh was in
+flight and for a minute after, and on the repo page that rebuilt the branch graph each time. The
+repo page's Refresh buttons take a `Live` status function and run their own one-second timer, so
+only the button redraws; `BranchMapView` builds its map only when its clones, pull requests, merged
+pull requests or machine order change (by reference). `RepoDetail` and `WhereILeftOff` loaded twice
+when opened (`OnParametersSetAsync` after the first load); they remember what they loaded, as
+`RepoTrends` and `HistoryPage` do. `TickWhile` stays for the Local page.
+
+**Checked only by reading or by hand.** The keyboard and backdrop behaviour in `modal.js` and the copy
+button script are covered by source tests and were tried in headless Chrome, not by an automated
+browser test. The 12-hour retention was not tried across a real sleep.

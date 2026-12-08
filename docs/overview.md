@@ -45,7 +45,8 @@ in your browser), the pages, and these actions:
 | **Update all agents…** | opens the Machines page with its Update dialog showing; nothing is queued unless you confirm there |
 
 Nothing destructive ever runs from the palette itself. The only things it does directly are
-refreshes, which the pages do not ask you to confirm either.
+refreshes and Open in T3 (which only opens a window), and the pages do not ask you to confirm
+those either.
 
 ## Where I left off
 

@@ -24,8 +24,8 @@ it with a project instead, put this in its `.mcp.json` and keep the token in you
 }
 ```
 
-A token is shown once and stored only as a hash; the page lists when each was last used and revokes
-them. Every request to `/mcp` needs one, even from a browser the dashboard already trusts.
+A token is shown once and stored only as a hash, so copy it before pressing Done; the page lists when
+each was last used and revokes them, after asking (a revoked token cannot be turned back on). Every request to `/mcp` needs one, even from a browser the dashboard already trusts.
 
 | Scope | Tools |
 |---|---|

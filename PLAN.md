@@ -1408,3 +1408,85 @@ A full review of the hub, the agent and CI (2026-11-20). What changed, and why:
 Not changed: copied cleanup scripts quote for POSIX shells only (pasting one into PowerShell is unsafe
 for hostile branch names); a repo's `.npmrc` still picks npm's registry for `npm audit`.
 
+## 27. Docs, release gate and test hygiene
+
+From the full review after 0.8.3 (§25 and §26 are the parallel data-loss/agent and hub-reliability work).
+
+**Documentation.** `README.md` is now a short guide for someone new (about 190 lines): what DevDash is,
+what you need (a Docker host, a tailnet with MagicDNS and HTTPS, Tailscale and git on each agent
+machine), installing the hub (starting with `git clone`) and an agent, a key per machine, what the
+first scan looks like, turning on actions, updating, backing up (`docs/backup.md`, written with §26),
+uninstalling, and where to read more. The feature reference moved, nearly word for word, to `docs/` by
+topic: `hub`, `agent`, `safety`, `repos`, `overview`, `machines`, `actions`, `alerts`, `github-and-t3`,
+`mcp`, `development`, and `releasing` (maintainers: releases and the signing key). Corrected on the
+way: actions are turned on with `devdash-agent install --enable-actions` (`run --enable-actions` starts a
+second, foreground agent); the list of actions now includes `CleanCache`, `StopDevServer`,
+`ArchiveProject`/`RestoreArchive` and the T3 actions and says what is deleted for good; the dependency
+check is described as it has worked since 0.8.2 (`project.assets.json` and nuget.org, not
+`dotnet list package`); new sections for Disk, dev servers, Left off, tags and notes, and History; the
+agent's defaults (listening processes, cache sizes) are stated; `--machine-id`, `--no-disk`,
+`--no-dev-servers` and the MCP `history` tool are listed; image users get the environment-variable and
+`docker-compose.override.yml` forms instead of editing `appsettings.json` or the tracked compose file;
+v0.1.0 and old-database migration notes are gone.
+
+**Alerts from the Docker hub.** Tailscale runs in userspace mode, so other programs in its network
+namespace cannot open connections to tailnet addresses without its SOCKS5/HTTP proxy (Tailscale's
+Docker documentation), and `AlertSender` deliberately uses no proxy (`AlertAddressGuard` must see the
+real destination). The container keeps Docker's DNS (`TS_ACCEPT_DNS` is not set), so MagicDNS and
+`.local` names do not resolve. `docs/alerts.md` now says so and recommends a LAN or public address;
+`local_only: true` stays right for a LAN address, since the request comes from the Docker host's LAN
+address. Reaching a tailnet-only Home Assistant would need the proxy plus a code change, or kernel-mode
+Tailscale; neither was done.
+
+**Installers.** `DEVDASH_VERSION` accepts `0.8.3` and `v0.8.3` (the image tag and `.env` use the bare
+form, release tags the `v` form); documented as `0.8.3`. `install.sh` prints the `export PATH=…` line
+and the profile to put it in when `~/.local/bin` is not on `PATH` (the default on macOS).
+`devdash-agent install` accepts `--no-disk` and `--no-dev-servers` (saved as `Disk:Enabled` and
+`DevServers:Enabled` = false) and warns, without failing, about a configured scan root that does not
+exist.
+
+**Compose.** Both services have health checks. Tailscale's uses the image's own `/healthz`
+(`TS_ENABLE_HEALTH_CHECK`, 1.78+), bound to `127.0.0.3:9002` rather than the default `[::]:9002`,
+because userspace mode hands tailnet connections to 127.0.0.1. The hub's, with bash's `/dev/tcp` (the
+image has no curl), checks `/healthz` on 127.0.0.2:8080 and that Tailscale's health port is reachable
+from the hub's namespace. The hub `depends_on` Tailscale with `condition: service_healthy` and
+`restart: true`; logs rotate (json-file, 3 × 10 MB). `ANTHROPIC_API_KEY` is gone (nothing read it), and
+`TZ` defaults to UTC with an explanation. Tried with throwaway containers (not the running stack):
+after `docker restart` of the Tailscale container, the hub's port was no longer in Tailscale's
+namespace and the hub's check failed; `docker restart` of the hub fixed it. Compose's `restart: true`
+only covers restarts compose makes, so `docs/hub.md` gives `docker compose restart hub` as the manual
+fix. The full stack with these changes was validated with `docker compose config` only, not run.
+
+**Release gate.** `release.yml` now has a `check` job first: version format, signing key, the version
+in `Directory.Build.props` (without any pre-release suffix), a `CHANGELOG.md` section
+(`scripts/changelog-section.sh`), the tagged commit on `main`, and a successful CI run for that commit
+on a push (waiting up to 45 minutes for one in progress). Tests then run on Linux, macOS and Windows.
+The hub image is built for amd64, started and probed (`scripts/smoke-test-hub.sh`: `/healthz` and
+`/_framework/blazor.web.js` return 200, a database appears in `/data`), then built for both platforms
+and pushed by digest with no tag. Only the `release` job, after `verify`, tags it (version,
+major.minor, `latest`, via `docker buildx imagetools create`), between creating the GitHub Release as
+a draft and publishing it. Release notes are the version's `CHANGELOG.md` section; `CHANGELOG.md` was
+written from the git history and this file for every release from 0.1.0. CI runs the same smoke test
+on every push, validates the compose file, and runs the Linux tests with `TZ=Pacific/Kiritimati`
+(UTC+14). The Dockerfile's base images are pinned by digest and Dependabot's `docker` ecosystem keeps
+them current; `tailscale/tailscale:stable` in the compose file is left floating on purpose. None of
+the workflow changes could be run here: they were checked with actionlint 1.7.7 and by reading, and
+the smoke test was run locally against an image built from this branch.
+
+**Project files.** `CONTRIBUTING.md`, `SECURITY.md` (GitHub private vulnerability reporting, which has
+to be enabled in the repository's settings) and issue templates (bug, idea; blank issues off).
+
+**Test hygiene (tests only).** Test hubs keep their data (data-protection keys) in a temp folder per
+factory, deleted on dispose, instead of `src/DevDash.Hub/devdash-data`; tests that derive a factory
+with `WithWebHostBuilder` now dispose the base one. Tests that returned early on Windows either use a
+directory junction there (`TestLinks.Directory`; .NET reports junctions through `LinkTarget` and
+`ReparsePoint`, as the agent's link checks use) or are marked skipped (`[UnixFact]`/`[UnixTheory]`,
+for file symlinks, FIFOs and shell scripts), so the gap shows; none of this has been run on Windows.
+The update watchdog test drives a manual timer instead of racing a real 3-second deadline; the
+long-poll tests' wall-clock upper bounds are 20 seconds; the Part Four page tests pin the hub's clock;
+`DiskAndDevServerTests` isolates git from the developer's global config like the other helpers
+(`ScannerTests` and `SafetyScanTests` already did).
+
+**Not done.** The `--no-deps` help text in `AgentCli.cs`/`ServiceCli.cs` still says it stops
+`dotnet list package`, which the agent no longer runs (product code owned by the other branches).
+Screenshots: a marked place in the README.

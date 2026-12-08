@@ -1,0 +1,76 @@
+@* A button for something that cannot be undone from here (forgetting a machine, revoking a key): it asks first,
+   and the question says what is lost. The confirm button does the work through OnConfirm. *@
+<button type="button" class="@Class" title="@Tooltip" @onclick="Open">@Label</button>
+@if (_asking)
+{
+    <Modal Title="@Ask" OnClose="Cancel">
+        @ChildContent
+        @if (_error is not null)
+        {
+            <div class="banner danger">@_error</div>
+        }
+        <div class="modal-actions">
+            <button type="button" @onclick="Cancel">Cancel</button>
+            <button type="button" class="primary danger" disabled="@_busy" @onclick="ConfirmAsync">@Confirm</button>
+        </div>
+    </Modal>
+}
+
+@code {
+    /// <summary>The button's own text: "Forget".</summary>
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+
+    /// <summary>The dialog's question: "Forget work-mac?".</summary>
+    [Parameter, EditorRequired] public string Ask { get; set; } = "";
+
+    /// <summary>The confirm button: "Forget work-mac".</summary>
+    [Parameter, EditorRequired] public string Confirm { get; set; } = "";
+
+    /// <summary>What is lost, and what is not. Shown above the buttons.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    [Parameter] public string? Tooltip { get; set; }
+
+    [Parameter] public string Class { get; set; } = "danger";
+
+    [Parameter] public EventCallback OnConfirm { get; set; }
+
+    private bool _asking, _busy;
+    private string? _error;
+
+    private void Open()
+    {
+        _error = null;
+        _asking = true;
+    }
+
+    private void Cancel()
+    {
+        _asking = false;
+        _error = null;
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            await OnConfirm.InvokeAsync();
+            _asking = false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Kept in the dialog, so the person sees it did not happen.
+            _error = "That did not work: " + ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

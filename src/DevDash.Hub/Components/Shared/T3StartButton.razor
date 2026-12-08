@@ -16,78 +16,75 @@
     }
     @if (_open)
     {
-        <div class="modal-backdrop" @onclick="Close">
-            <div class="modal" role="dialog" aria-modal="true" aria-label="@Heading" @onclick:stopPropagation="true">
-                <h3>@Heading</h3>
-                <div class="t3-form">
-                    @if (Targets.Count > 1)
-                    {
-                        <label>
-                            Machine
-                            <select value="@_target" @onchange="PickAsync">
-                                @foreach (var (target, index) in Targets.Select((t, i) => (t, i)))
-                                {
-                                    <option value="@index" disabled="@(!target.Availability.Available)">@target.Label@(target.Availability.Available ? "" : " — " + target.Availability.WhyNot)</option>
-                                }
-                            </select>
-                        </label>
-                    }
-                    else if (Current is { } only)
-                    {
-                        <dl class="kv"><dt>Machine</dt><dd>@only.Label</dd></dl>
-                    }
+        <Modal Title="@Heading" OnClose="Close">
+            <div class="t3-form">
+                @if (Targets.Count > 1)
+                {
                     <label>
-                        Prompt <span class="muted small">(sent to T3 Code as the thread's first message)</span>
-                        <textarea @bind="_prompt" @bind:event="oninput" rows="12" spellcheck="true"></textarea>
-                    </label>
-                    <label>Title <input type="text" @bind="_title" maxlength="@AgentActions.MaxTitleChars" /></label>
-                    <div class="t3-row">
-                        <label>New branch <input type="text" class="mono" @bind="_branch" spellcheck="false" /></label>
-                        <label>
-                            Start from
-                            <select class="mono" value="@(_otherBase ? OtherValue : _base)" @onchange="PickBase">
-                                @foreach (var group in _baseOptions.GroupBy(o => o.Group))
-                                {
-                                    <optgroup label="@group.Key">
-                                        @foreach (var option in group)
-                                        {
-                                            <option value="@option.Value">@option.Label</option>
-                                        }
-                                    </optgroup>
-                                }
-                                <option value="@OtherValue">Other: a tag, commit or branch…</option>
-                            </select>
-                            @if (_otherBase)
+                        Machine
+                        <select value="@_target" @onchange="PickAsync">
+                            @foreach (var (target, index) in Targets.Select((t, i) => (t, i)))
                             {
-                                <input type="text" class="mono" @bind="_base" spellcheck="false" placeholder="v1.2.0, a1b2c3d or origin/feature" aria-label="Start from (ref)" />
+                                <option value="@index" disabled="@(!target.Availability.Available)">@target.Label@(target.Availability.Available ? "" : " — " + target.Availability.WhyNot)</option>
                             }
-                        </label>
-                    </div>
-                </div>
-                @if (Current is { } chosen)
-                {
-                    <div class="command"><code>@AgentActions.CommandLine(Action(chosen))</code></div>
+                        </select>
+                    </label>
                 }
-                <p>@AgentActions.Safeguard(AgentAction.StartT3Thread("/", "x", "x", "main", "x"))</p>
-                @if (Warning is not null)
+                else if (Current is { } only)
                 {
-                    <div class="banner warn">@Warning</div>
+                    <dl class="kv"><dt>Machine</dt><dd>@only.Label</dd></dl>
                 }
-                @if (_preparedWarning is not null)
-                {
-                    <div class="banner warn">@_preparedWarning</div>
-                }
-                <p>It is recorded as started by <strong>@_login</strong>. If the agent has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes it expires and nothing starts.</p>
-                @if (_error is not null)
-                {
-                    <div class="banner danger">@_error</div>
-                }
-                <div class="modal-actions">
-                    <button type="button" @onclick="Close">Cancel</button>
-                    <button type="button" class="primary" disabled="@(_busy || Current is not { Availability.Available: true })" @onclick="StartAsync">Start thread</button>
+                <label>
+                    Prompt <span class="muted small">(sent to T3 Code as the thread's first message)</span>
+                    <textarea @bind="_prompt" @bind:event="oninput" rows="12" spellcheck="true"></textarea>
+                </label>
+                <label>Title <input type="text" @bind="_title" maxlength="@AgentActions.MaxTitleChars" /></label>
+                <div class="t3-row">
+                    <label>New branch <input type="text" class="mono" @bind="_branch" spellcheck="false" /></label>
+                    <label>
+                        Start from
+                        <select class="mono" value="@(_otherBase ? OtherValue : _base)" @onchange="PickBase">
+                            @foreach (var group in _baseOptions.GroupBy(o => o.Group))
+                            {
+                                <optgroup label="@group.Key">
+                                    @foreach (var option in group)
+                                    {
+                                        <option value="@option.Value">@option.Label</option>
+                                    }
+                                </optgroup>
+                            }
+                            <option value="@OtherValue">Other: a tag, commit or branch…</option>
+                        </select>
+                        @if (_otherBase)
+                        {
+                            <input type="text" class="mono" @bind="_base" spellcheck="false" placeholder="v1.2.0, a1b2c3d or origin/feature" aria-label="Start from (ref)" />
+                        }
+                    </label>
                 </div>
             </div>
-        </div>
+            @if (Current is { } chosen)
+            {
+                <div class="command"><code>@AgentActions.CommandLine(Action(chosen))</code></div>
+            }
+            <p>@AgentActions.Safeguard(AgentAction.StartT3Thread("/", "x", "x", "main", "x"))</p>
+            @if (Warning is not null)
+            {
+                <div class="banner warn">@Warning</div>
+            }
+            @if (_preparedWarning is not null)
+            {
+                <div class="banner warn">@_preparedWarning</div>
+            }
+            <p>It is recorded as started by <strong>@_login</strong>. If the agent has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes it expires and nothing starts.</p>
+            @if (_error is not null)
+            {
+                <div class="banner danger">@_error</div>
+            }
+            <div class="modal-actions">
+                <button type="button" @onclick="Close">Cancel</button>
+                <button type="button" class="primary" disabled="@(_busy || Current is not { Availability.Available: true })" @onclick="StartAsync">Start thread</button>
+            </div>
+        </Modal>
     }
 </span>
 

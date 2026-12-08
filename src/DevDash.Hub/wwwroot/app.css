@@ -261,6 +261,8 @@ button.run { color: var(--accent); border-color: var(--accent); background: var(
 .modal .command code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .modal-actions button { padding: 7px 14px; font-size: 13px; }
+/* Focus goes to the dialog itself when it opens (modal.js), so its heading is read out; it needs no ring. */
+.modal:focus { outline: none; }
 button:disabled { opacity: .55; cursor: default; }
 
 /* ---- refresh ---- */

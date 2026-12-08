@@ -138,34 +138,31 @@ else if (shown.Count > 0)
 
 @if (_bulk is { } bulk)
 {
-    <div class="modal-backdrop" @onclick="() => _bulk = null">
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="bulk-title" @onclick:stopPropagation="true">
-            <h3 id="bulk-title">@(bulk.Dismiss ? "Dismiss" : "Snooze") @bulk.Findings.Count @(bulk.Findings.Count == 1 ? "finding" : "findings")?</h3>
-            <p>
-                @(bulk.Findings.Count == 1 ? "The one active finding" : $"All {bulk.Findings.Count} active findings") shown under <strong>@bulk.Title</strong>
-                @(bulk.Dismiss ? "will be dismissed. They stay hidden until you restore them." : $"will be hidden for {BulkSnoozeDays} days, then come back if they still apply.")
-                @if (!Filter.IsEmpty)
-                {
-                    <span> Findings the current filters hide are left alone.</span>
-                }
-            </p>
-            <p>Nothing is run or deleted on any machine. Use “Show snoozed and dismissed” to undo.</p>
-            <ul class="bulk-list small muted">
-                @foreach (var finding in bulk.Findings.Take(6))
-                {
-                    <li>@finding.Title</li>
-                }
-                @if (bulk.Findings.Count > 6)
-                {
-                    <li>and @(bulk.Findings.Count - 6) more</li>
-                }
-            </ul>
-            <div class="modal-actions">
-                <button type="button" @onclick="() => _bulk = null">Cancel</button>
-                <button type="button" class="primary" disabled="@_bulkBusy" @onclick="ConfirmBulkAsync">@(bulk.Dismiss ? "Dismiss" : $"Snooze {BulkSnoozeDays}d") @bulk.Findings.Count</button>
-            </div>
+    <Modal Title="@($"{(bulk.Dismiss ? "Dismiss" : "Snooze")} {bulk.Findings.Count} {(bulk.Findings.Count == 1 ? "finding" : "findings")}?")" OnClose="() => _bulk = null">
+        <p>
+            @(bulk.Findings.Count == 1 ? "The one active finding" : $"All {bulk.Findings.Count} active findings") shown under <strong>@bulk.Title</strong>
+            @(bulk.Dismiss ? "will be dismissed. They stay hidden until you restore them." : $"will be hidden for {BulkSnoozeDays} days, then come back if they still apply.")
+            @if (!Filter.IsEmpty)
+            {
+                <span> Findings the current filters hide are left alone.</span>
+            }
+        </p>
+        <p>Nothing is run or deleted on any machine. Use “Show snoozed and dismissed” to undo.</p>
+        <ul class="bulk-list small muted">
+            @foreach (var finding in bulk.Findings.Take(6))
+            {
+                <li>@finding.Title</li>
+            }
+            @if (bulk.Findings.Count > 6)
+            {
+                <li>and @(bulk.Findings.Count - 6) more</li>
+            }
+        </ul>
+        <div class="modal-actions">
+            <button type="button" @onclick="() => _bulk = null">Cancel</button>
+            <button type="button" class="primary" disabled="@_bulkBusy" @onclick="ConfirmBulkAsync">@(bulk.Dismiss ? "Dismiss" : $"Snooze {BulkSnoozeDays}d") @bulk.Findings.Count</button>
         </div>
-    </div>
+    </Modal>
 }
 
 @code {

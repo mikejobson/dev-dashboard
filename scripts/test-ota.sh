@@ -299,12 +299,17 @@ with Server(("127.0.0.1", 0), Handler) as httpd:
     httpd.serve_forever()
 ' >"$work/stub-port.txt" 2>"$work/stub.log" &
 stub_pid=$!
-for _ in $(seq 1 100); do
+# A loaded CI runner can take a while to start a second Python: allow a minute, and stop early if it died.
+for _ in $(seq 1 600); do
   [ -s "$work/stub-port.txt" ] && break
+  kill -0 "$stub_pid" 2>/dev/null || break
   sleep 0.1
 done
 stub_port="$(tr -d '\r\n' <"$work/stub-port.txt")"
-[ -n "$stub_port" ] || fail "the refusing test hub did not start: $(cat "$work/stub.log")"
+if [ -z "$stub_port" ]; then
+  kill -0 "$stub_pid" 2>/dev/null && state="still starting after a minute" || state="exited"
+  fail "the refusing test hub did not start ($state): $(cat "$work/stub.log")"
+fi
 
 say "Starting $new as the agent with a hub that refuses it: it must roll back to $old and exit 75"
 code=0

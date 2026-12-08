@@ -9,6 +9,7 @@ namespace DevDash.Agent;
 public sealed class HubClient
 {
     public const string SnapshotsPath = "api/v1/snapshots";
+    public const string HelloPath = "api/v1/agents/hello";
 
     private readonly HttpClient _http;
     private readonly IOptionsMonitor<AgentOptions> _options;
@@ -40,6 +41,37 @@ public sealed class HubClient
 
         return await response.Content.ReadFromJsonAsync<IngestResponse>(SnapshotSchema.JsonOptions, ct).ConfigureAwait(false)
             ?? throw new HttpRequestException("Hub returned an empty response.");
+    }
+
+    /// <summary>
+    /// Tells the hub this agent is up, with its key, without a scan. True when the hub accepted it; false from a
+    /// hub that predates the call (404), which only a snapshot satisfies. Throws like <see cref="PushAsync"/> otherwise.
+    /// </summary>
+    public async Task<bool> HelloAsync(string machineId, CancellationToken ct)
+    {
+        var options = _options.CurrentValue;
+        var key = options.ResolveApiKey()
+            ?? throw new InvalidOperationException("No API key configured. Set Agent:ApiKey, Agent:ApiKeyFile or pass --api-key.");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(options.HubUrl.TrimEnd('/') + "/"), HelloPath))
+        {
+            Content = JsonContent.Create(new AgentHello { MachineId = machineId, AgentVersion = Scanning.MachineInfoProvider.AgentVersion }, options: SnapshotSchema.JsonOptions),
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+
+        using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return false;
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            throw new HttpRequestException($"Hub refused the hello: {(int)response.StatusCode} {response.ReasonPhrase}. {body}".Trim());
+        }
+
+        return true;
     }
 
     public async Task<bool> PingAsync(CancellationToken ct)

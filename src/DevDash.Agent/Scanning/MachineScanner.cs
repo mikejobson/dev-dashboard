@@ -201,7 +201,8 @@ public sealed class MachineScanner
     }
 
     /// <summary>Scans a single top-level entry (used for debounced rescans). Returns null when it no longer exists.</summary>
-    public async Task<DevEntry?> ScanEntryAsync(string root, string name, ScanRequest request, CancellationToken ct)
+    /// <param name="enrichT3">False for a rescan after file changes: T3 Code is not asked again (the caller keeps what the last full scan found).</param>
+    public async Task<DevEntry?> ScanEntryAsync(string root, string name, ScanRequest request, CancellationToken ct, bool enrichT3 = true)
     {
         var path = Path.Combine(root, name);
         if (!Directory.Exists(path) && !File.Exists(path))
@@ -220,7 +221,7 @@ public sealed class MachineScanner
             _sizes.Save();
         }
 
-        if (_t3 is not null)
+        if (_t3 is not null && enrichT3)
         {
             entry = (await _t3.EnrichAsync([entry], fullScan: false, ct).ConfigureAwait(false))[0];
         }

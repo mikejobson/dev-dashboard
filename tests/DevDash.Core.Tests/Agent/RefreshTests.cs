@@ -404,6 +404,94 @@ public sealed class RefreshTests : IDisposable
         Assert.Equal(2, _hub.Snapshots.Count);
     }
 
+    // ---- file changes ---------------------------------------------------------------------------
+
+    [Fact]
+    public async Task File_changes_rescan_an_entry_at_most_once_per_throttle_wait_and_nothing_is_lost()
+    {
+        var (worker, _) = CreateWorker();
+        await worker.FullScanNowAsync(CancellationToken.None);
+        Assert.Single(_hub.Snapshots);
+
+        // The first change goes at once.
+        var first = Path.Combine(Widget, "a.txt");
+        File.WriteAllText(first, "a");
+        worker.Changed(_dev, first);
+        await worker.RescanPendingNowAsync(CancellationToken.None);
+        Assert.Equal(2, _hub.Snapshots.Count);
+        Assert.Equal(1, Entry(_hub.Snapshots[^1], "widget").Git!.Untracked);
+
+        // The next one, seconds later, waits for the entry's throttle (a minute by default)...
+        var second = Path.Combine(Widget, "b.txt");
+        File.WriteAllText(second, "b");
+        worker.Changed(_dev, second);
+        await worker.RescanPendingNowAsync(CancellationToken.None);
+        Assert.Equal(2, _hub.Snapshots.Count);
+
+        // ...but is still waiting, so a refresh or a full scan picks it up.
+        await worker.FullScanNowAsync(CancellationToken.None);
+        Assert.Equal(2, Entry(_hub.Snapshots[^1], "widget").Git!.Untracked);
+        var pushes = _hub.Snapshots.Count;
+        await worker.RescanPendingNowAsync(CancellationToken.None);
+        Assert.Equal(pushes, _hub.Snapshots.Count); // settled by the full scan
+    }
+
+    [Fact]
+    public async Task A_file_change_that_changes_nothing_the_hub_shows_is_not_pushed()
+    {
+        var (worker, _) = CreateWorker();
+        await worker.FullScanNowAsync(CancellationToken.None);
+
+        // A checkout of the branch that was already checked out: HEAD is written, nothing changes.
+        var head = Path.Combine(Gadget, ".git", "HEAD");
+        File.WriteAllText(head, File.ReadAllText(head));
+        worker.Changed(_dev, head);
+        await worker.RescanPendingNowAsync(CancellationToken.None);
+
+        Assert.Single(_hub.Snapshots);
+    }
+
+    [Fact]
+    public async Task A_rescan_an_action_asked_for_does_not_wait_for_the_throttle()
+    {
+        var (worker, rescans) = CreateWorker();
+        await worker.FullScanNowAsync(CancellationToken.None);
+        var file = Path.Combine(Widget, "a.txt");
+        File.WriteAllText(file, "a");
+        worker.Changed(_dev, file);
+        await worker.RescanPendingNowAsync(CancellationToken.None); // starts widget's throttle
+        Assert.Equal(2, _hub.Snapshots.Count);
+
+        File.WriteAllText(Path.Combine(Widget, "b.txt"), "b"); // an action wrote this
+        Assert.True(rescans.Request(Widget));
+        await worker.RescanPendingNowAsync(CancellationToken.None);
+
+        Assert.Equal(3, _hub.Snapshots.Count);
+        Assert.Equal(2, Entry(_hub.Snapshots[^1], "widget").Git!.Untracked);
+    }
+
+    [Fact]
+    public async Task A_hello_is_true_from_a_hub_that_knows_it_and_false_from_one_that_predates_it()
+    {
+        HttpStatusCode status = HttpStatusCode.OK;
+        string? path = null;
+        var client = new HubClient(new HttpClient(new StubHandler(request =>
+        {
+            path = request.RequestUri!.AbsolutePath;
+            Assert.Equal("Bearer test-key", request.Headers.Authorization!.ToString());
+            return new HttpResponseMessage(status) { Content = new StringContent("{}") };
+        })), _monitor);
+
+        Assert.True(await client.HelloAsync("test-machine", CancellationToken.None));
+        Assert.Equal("/api/v1/agents/hello", path);
+
+        status = HttpStatusCode.NotFound; // a 0.8.3 hub: the agent falls back to a quick scan and push
+        Assert.False(await client.HelloAsync("test-machine", CancellationToken.None));
+
+        status = HttpStatusCode.Forbidden; // a key bound to another machine is a real failure
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.HelloAsync("test-machine", CancellationToken.None));
+    }
+
     // ---- polling --------------------------------------------------------------------------------
 
     [Fact]

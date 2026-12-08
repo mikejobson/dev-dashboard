@@ -76,6 +76,21 @@ public sealed class ServiceInstallTests : IDisposable
     }
 
     [Fact]
+    public void The_switches_run_accepts_are_accepted_and_saved_by_install()
+    {
+        var request = InstallRequest.Parse(["--no-disk", "--no-dev-servers", "--no-deps", "--no-t3", "--no-watch"]);
+
+        Assert.Null(request.Error);
+        Assert.Equal("false", request.Settings["Disk:Enabled"]);
+        Assert.Equal("false", request.Settings["DevServers:Enabled"]);
+
+        using var doc = JsonDocument.Parse(AgentConfigWriter.Merge(null, request, "/k"));
+        var agent = doc.RootElement.GetProperty("Agent");
+        Assert.Equal(JsonValueKind.False, agent.GetProperty("Disk").GetProperty("Enabled").ValueKind);
+        Assert.Equal(JsonValueKind.False, agent.GetProperty("DevServers").GetProperty("Enabled").ValueKind);
+    }
+
+    [Fact]
     public void The_api_key_can_come_from_a_file_or_the_environment()
     {
         Assert.Equal("from-file", InstallRequest.Parse(["--api-key-file", "k.txt"], readFile: _ => "from-file\n", environmentKey: "from-env").ApiKey);

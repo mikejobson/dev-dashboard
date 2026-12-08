@@ -63,6 +63,12 @@ public sealed record InstallRequest
                 case "--no-t3":
                     settings["T3:Enabled"] = "false";
                     break;
+                case "--no-disk":
+                    settings["Disk:Enabled"] = "false";
+                    break;
+                case "--no-dev-servers":
+                    settings["DevServers:Enabled"] = "false";
+                    break;
                 case "--enable-actions":
                     settings["Actions:Enabled"] = "true";
                     break;

@@ -27,6 +27,8 @@ public sealed class ServiceCli(ServiceEnvironment environment, IServiceManager m
           --no-watch            Do not watch for file changes between scans
           --no-deps             Do not run `dotnet list package` / `npm audit` once a day per repo
           --no-t3               Do not look for T3 Code (no threads reported, no T3 actions, ~/.t3/projects not scanned)
+          --no-disk             Do not measure developer caches (NuGet, npm, Docker, Xcode…) in the background
+          --no-dev-servers      Do not list listening dev servers with each scan
           --enable-actions      Allow actions requested from the hub (writes Agent:Actions:Enabled)
           --updates <mode>      off | notify | auto (writes Agent:Updates:Mode; default notify: update when
                                 asked from the dashboard, never unprompted)

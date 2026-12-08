@@ -1,0 +1,11 @@
+@* "offline · seen 3d ago" beside a machine's name, while its agent is not reporting (Presence). Nothing when it is online. *@
+@inject SnapshotStore Snapshots
+@inject TimeProvider Time
+@if (Machine is not null && Presence.Offline(Snapshots, Machine, Time.GetUtcNow()) is { } text)
+{
+    <span class="chip muted offline-note" title="@Presence.Title(Machine)">@text</span>
+}
+
+@code {
+    [Parameter] public MachineView? Machine { get; set; }
+}

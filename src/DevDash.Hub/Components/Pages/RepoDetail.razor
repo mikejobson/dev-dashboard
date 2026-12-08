@@ -174,8 +174,8 @@ else
                 @foreach (var clone in _row.Clones)
                 {
                     var target = RefreshTargets.For(clone);
-                    <tr @key="(clone.Machine.MachineId, clone.Entry.Path)" class="@(clone.IsLinkedWorktree ? "worktree-child" : "")">
-                        <td class="nowrap cell-main"><a class="title-link" href="machines#machine-@clone.Machine.MachineId">@clone.Machine.Machine.Hostname</a></td>
+                    <tr @key="(clone.Machine.MachineId, clone.Entry.Path)" class="@(clone.IsLinkedWorktree ? "worktree-child" : "") @Presence.RowClass(ServerSnapshots, clone.Machine)">
+                        <td class="nowrap cell-main"><a class="title-link" href="machines#machine-@clone.Machine.MachineId">@clone.Machine.Machine.Hostname</a> <OfflineNote Machine="clone.Machine" /></td>
                         <td data-label="Path" class="mono path">@(clone.IsLinkedWorktree ? "↳ " : "")@clone.Entry.Path</td>
                         <td data-label="State">
                             <div>

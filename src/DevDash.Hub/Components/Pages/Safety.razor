@@ -61,6 +61,7 @@ else
                     else
                     {
                         <span>@group.Title</span>
+                        <OfflineNote Machine="group.Rows[0].Machine" />
                     }
                     <span class="muted small">@Fmt.Count(group.Rows.Count, "working tree")</span>
                 </h3>
@@ -72,7 +73,7 @@ else
                         <tbody>
                             @foreach (var row in group.Rows)
                             {
-                                <tr @key="(row.Machine.MachineId, row.Entry.Path)">
+                                <tr @key="(row.Machine.MachineId, row.Entry.Path)" class="@Presence.RowClass(Snapshots, row.Machine)">
                                     @Where(row, Grouping == SafetyGrouping.Repo)
                                     <td data-label="Only here">@Reasons(row.Safety.Reasons)</td>
                                     <td data-label="Oldest" class="right nowrap sub @(row.Safety.OldestRiskAt is null ? "blank" : "")" title="@Fmt.Date(row.Safety.OldestRiskAt)">@(row.Safety.OldestRiskAt is { } oldest ? RepoSafety.Age(Now, oldest) : "")</td>
@@ -124,7 +125,7 @@ else
                 <tbody>
                     @foreach (var row in _removable)
                     {
-                        <tr @key="(row.Machine.MachineId, row.Entry.Path)">
+                        <tr @key="(row.Machine.MachineId, row.Entry.Path)" class="@Presence.RowClass(Snapshots, row.Machine)">
                             @Where(row, false, showMachine: true)
                             <td data-label="State">
                                 <div>
@@ -199,7 +200,7 @@ else
                     <tbody>
                         @foreach (var row in _unclear)
                         {
-                            <tr @key="(row.Machine.MachineId, row.Entry.Path)">
+                            <tr @key="(row.Machine.MachineId, row.Entry.Path)" class="@Presence.RowClass(Snapshots, row.Machine)">
                                 @Where(row, false, showMachine: true)
                                 <td data-label="Why">@Reasons(row.Safety.Reasons)</td>
                                 <td data-label="Last touched" class="cell-when right nowrap sub" title="@Fmt.Date(row.Safety.LastTouchedAt)">@Fmt.Ago(row.Safety.LastTouchedAt, Now)</td>
@@ -498,6 +499,7 @@ else
             @if (machineFirst)
             {
                 <a class="title-link" href="machines#machine-@row.Machine.MachineId">@row.Machine.Machine.Hostname</a>
+                <OfflineNote Machine="row.Machine" />
             }
             else
             {
@@ -505,6 +507,7 @@ else
                 @if (showMachine)
                 {
                     <span class="owner muted small">@row.Machine.Machine.Hostname</span>
+                    <OfflineNote Machine="row.Machine" />
                 }
             }
             @if (row.Safety.IsLinkedWorktree)

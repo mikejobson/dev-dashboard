@@ -5,6 +5,7 @@
 @inject AuthenticationStateProvider Auth
 @inject IOptionsMonitor<HubOptions> Options
 @inject TimeProvider Time
+@inject SnapshotStore Snapshots
 @{
     RenderFragment actions =
         @<text>
@@ -38,6 +39,10 @@
             @if (Finding.MachineName is not null)
             {
                 <span class="nowrap"> · @Finding.MachineName</span>
+                @if (OfflineText is { } offlineText)
+                {
+                    <span class="nowrap muted"> (@offlineText)</span>
+                }
             }
             @if (Finding.RepoKey is not null && ShowRepoLink)
             {
@@ -99,7 +104,7 @@
             }
         </text>;
 }
-<div class="finding @(Compact ? "compact" : "") @(Compact && Expanded ? "open" : "") @(View.IsActive ? "" : "hidden-state")">
+<div class="finding @(Compact ? "compact" : "") @(Compact && Expanded ? "open" : "") @(View.IsActive ? "" : "hidden-state") @(OfflineText is null ? "" : "offline")">
     @if (Compact)
     {
         var pending = PendingAction;
@@ -117,6 +122,10 @@
                     @if (MachineLabel is { } machineLabel)
                     {
                         <span class="chip muted">@machineLabel</span>
+                    }
+                    @if (!UnderRepo && OfflineText is { } offline)
+                    {
+                        <span class="chip muted offline-note" title="What is shown is from that machine's last report.">@offline</span>
                     }
                     @if (Finding.LastActivityAt is { } activity)
                     {
@@ -237,6 +246,12 @@
         : (Finding.Commands.Where(c => c.MachineId is not null).Select(c => c.MachineName ?? c.MachineId).Distinct().ToList() is { Count: > 0 } names
             ? string.Join(" + ", names)
             : Finding.Url is not null ? "GitHub" : null);
+
+    /// <summary>
+    /// "offline · seen 3d ago" when the machine the finding is about has stopped reporting: the finding is from its last
+    /// scan. Under a repo heading the heading says it instead.
+    /// </summary>
+    private string? OfflineText => Presence.Offline(Snapshots, Finding.MachineId, Time.GetUtcNow());
 
     /// <summary>A queued or running action on any of the finding's commands, so a collapsed row still shows it.</summary>
     private AgentActionEntity? PendingAction => Finding.Commands.Select(View.ActionFor).FirstOrDefault(r => r is { IsPending: true });

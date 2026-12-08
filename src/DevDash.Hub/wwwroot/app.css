@@ -132,6 +132,7 @@ a.tile:hover { border-color: var(--accent); text-decoration: none; }
 .tile.warn .value { color: var(--warn); }
 .tile.danger .value { color: var(--danger); }
 .tile.ok .value { color: var(--ok); }
+.tile .tile-note { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
 .disk-tiles { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-top: 14px; }
 h2.with-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; scroll-margin-top: 12px; }
 .list + h3, .table-wrap + h3 { margin-top: 16px; }
@@ -162,6 +163,11 @@ td.desc { max-width: 420px; }
 .chip.branch { font-family: var(--mono); font-size: 11.5px; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .chip.muted { color: var(--muted); }
 .chip.gap { margin-left: 6px; }
+/* A machine that is not reporting: its rows are its last scan (Presence, PLAN.md §30). Muted, not hidden.
+   Colour, not opacity: an opacity here would also fade a dialog opened from the row. */
+.chip.offline-note { margin-left: 6px; white-space: normal; }
+tr.offline > td, tr.offline > td a.title-link, tr.offline > td strong,
+.finding.offline .frow-title, .finding.offline .finding-title, .repo-group.offline > .rule-head h3 { color: var(--muted); }
 .dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
 .dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }

@@ -104,7 +104,8 @@ public class ActionTests
     [Fact]
     public async Task The_hub_wide_switch_turns_everything_off()
     {
-        var factory = new HubFactory().WithWebHostBuilder(b => b.UseSetting("Hub:Actions:Enabled", "false"));
+        using var baseFactory = new HubFactory(); // disposing only the derived factory would leak this one
+        var factory = baseFactory.WithWebHostBuilder(b => b.UseSetting("Hub:Actions:Enabled", "false"));
         using var _ = factory;
         var agent = factory.CreateClient();
         var keys = factory.Services.GetRequiredService<DevDash.Hub.Auth.ApiKeyService>();

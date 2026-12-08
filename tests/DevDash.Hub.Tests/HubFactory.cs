@@ -13,6 +13,9 @@ public sealed class HubFactory : WebApplicationFactory<Program>
     private readonly string _connectionString = $"Data Source=file:devdash-test-{Guid.NewGuid():N}?mode=memory&cache=shared";
     private readonly SqliteConnection _keepAlive;
 
+    // Data-protection keys (and anything else the hub keeps on disk) go here, not into the source tree.
+    private readonly string _dataDirectory = Directory.CreateTempSubdirectory("devdash-hub-test-").FullName;
+
     public HubFactory()
     {
         // A shared in-memory database lives as long as one connection stays open.
@@ -100,6 +103,7 @@ public sealed class HubFactory : WebApplicationFactory<Program>
         builder.UseSetting("ConnectionStrings:DevDash", _connectionString);
         builder.UseSetting("GitHub:Enabled", "false");
         builder.UseSetting("Auth:RequireLoopback", RequireLoopback ? "true" : "false");
+        builder.UseSetting("Hub:DataDirectory", _dataDirectory); // a test can still point it elsewhere through Settings
         foreach (var (key, value) in Settings)
         {
             builder.UseSetting(key, value);
@@ -143,6 +147,14 @@ public sealed class HubFactory : WebApplicationFactory<Program>
         if (disposing)
         {
             _keepAlive.Dispose();
+            try
+            {
+                Directory.Delete(_dataDirectory, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best effort: a leftover temp folder is harmless.
+            }
         }
     }
 

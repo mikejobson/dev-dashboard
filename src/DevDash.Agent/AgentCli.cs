@@ -34,7 +34,7 @@ public sealed record AgentCli(string Command, bool DryRun, bool Sizes, Dictionar
           --no-fetch          Do not run `git fetch --prune --quiet`
           --sizes             Measure folder sizes now instead of when they are due
           --no-watch          Do not watch for file changes between scans
-          --no-deps           Do not run `dotnet list package` / `npm audit` in the background (on by default, once a day per repo)
+          --no-deps           Do not check dependencies (nuget.org, `npm audit`) in the background (on by default, once a day per repo)
           --no-t3             Do not look for T3 Code: no threads in the snapshot, no T3 actions, ~/.t3/projects not scanned
           --no-disk           Do not measure developer caches (NuGet, npm, Docker, Xcode…) in the background (on by default, every 6 h)
           --no-dev-servers    Do not list listening dev servers with each scan

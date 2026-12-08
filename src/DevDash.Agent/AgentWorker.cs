@@ -181,6 +181,9 @@ public sealed class AgentWorker : BackgroundService
         }
     }
 
+    /// <summary>How long the loop waits after an error nothing else caught, so a persistent one cannot spin.</summary>
+    internal static TimeSpan LoopErrorPause { get; set; } = TimeSpan.FromSeconds(30);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var options = _options.CurrentValue;
@@ -194,47 +197,57 @@ public sealed class AgentWorker : BackgroundService
             var nextFull = DateTimeOffset.MinValue;
             while (!stoppingToken.IsCancellationRequested)
             {
-                if (DateTimeOffset.UtcNow >= nextFull)
+                try
                 {
-                    // Just updated: reaching the hub is what confirms the new version. A hello does that at once;
-                    // an older hub needs a snapshot, so get one there quickly (no fetching, no size scan) and keep
-                    // trying until it lands. The normal scan follows straight after.
-                    var verifying = _guard?.IsVerifying == true && !await ConfirmWithHelloAsync(stoppingToken).ConfigureAwait(false);
-                    await FullScanAndSettleAsync(verifying, stoppingToken).ConfigureAwait(false);
-                    nextFull = verifying
-                        ? DateTimeOffset.UtcNow + (_guard!.IsVerifying ? VerifyRetry : TimeSpan.Zero)
-                        : DateTimeOffset.UtcNow.AddMinutes(Math.Max(1, _options.CurrentValue.ScanIntervalMinutes));
-                }
-
-                // Wake for the next full scan, a change, or an entry whose throttle has run out.
-                var wake = nextFull;
-                if (NextDeferred(DateTimeOffset.UtcNow) is { } deferred && deferred < wake)
-                {
-                    wake = deferred;
-                }
-
-                var wait = wake - DateTimeOffset.UtcNow;
-                var signaled = wait > TimeSpan.Zero && await _signal.WaitAsync(wait, stoppingToken).ConfigureAwait(false);
-                if (signaled)
-                {
-                    // Something changed: let the edits settle, then rescan just the entries involved.
-                    if (Interlocked.Exchange(ref _rescanNow, 0) == 0)
+                    if (DateTimeOffset.UtcNow >= nextFull)
                     {
-                        await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, _options.CurrentValue.WatchDebounceSeconds)), stoppingToken).ConfigureAwait(false);
-                        Volatile.Write(ref _rescanNow, 0);
+                        // Just updated: reaching the hub is what confirms the new version. A hello does that at once;
+                        // an older hub needs a snapshot, so get one there quickly (no fetching, no size scan) and keep
+                        // trying until it lands. The normal scan follows straight after.
+                        var verifying = _guard?.IsVerifying == true && !await ConfirmWithHelloAsync(stoppingToken).ConfigureAwait(false);
+                        await FullScanAndSettleAsync(verifying, stoppingToken).ConfigureAwait(false);
+                        nextFull = verifying
+                            ? DateTimeOffset.UtcNow + (_guard!.IsVerifying ? VerifyRetry : TimeSpan.Zero)
+                            : DateTimeOffset.UtcNow.AddMinutes(Math.Max(1, _options.CurrentValue.ScanIntervalMinutes));
                     }
 
-                    while (_signal.CurrentCount > 0)
+                    // Wake for the next full scan, a change, or an entry whose throttle has run out.
+                    var wake = nextFull;
+                    if (NextDeferred(DateTimeOffset.UtcNow) is { } deferred && deferred < wake)
                     {
-                        await _signal.WaitAsync(stoppingToken).ConfigureAwait(false);
+                        wake = deferred;
                     }
-                }
-                else if (DateTimeOffset.UtcNow >= nextFull)
-                {
-                    continue; // the full scan reads everything that is waiting
-                }
 
-                await RescanPendingAsync(stoppingToken).ConfigureAwait(false);
+                    var wait = wake - DateTimeOffset.UtcNow;
+                    var signaled = wait > TimeSpan.Zero && await _signal.WaitAsync(wait, stoppingToken).ConfigureAwait(false);
+                    if (signaled)
+                    {
+                        // Something changed: let the edits settle, then rescan just the entries involved.
+                        if (Interlocked.Exchange(ref _rescanNow, 0) == 0)
+                        {
+                            await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, _options.CurrentValue.WatchDebounceSeconds)), stoppingToken).ConfigureAwait(false);
+                            Volatile.Write(ref _rescanNow, 0);
+                        }
+
+                        while (_signal.CurrentCount > 0)
+                        {
+                            await _signal.WaitAsync(stoppingToken).ConfigureAwait(false);
+                        }
+                    }
+                    else if (DateTimeOffset.UtcNow >= nextFull)
+                    {
+                        continue; // the full scan reads everything that is waiting
+                    }
+
+                    await RescanPendingAsync(stoppingToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                {
+                    // Nothing a single pass throws may end the loop: a BackgroundService that faults stops the whole
+                    // agent, and on Windows the scheduled task then stays down until the next logon.
+                    _logger.LogError(ex, "The scan loop hit an unexpected error; carrying on in {Seconds}s", (int)LoopErrorPause.TotalSeconds);
+                    await Task.Delay(LoopErrorPause, stoppingToken).ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

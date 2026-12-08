@@ -421,7 +421,8 @@ public class UpdateTests
     [Fact]
     public async Task The_two_hub_switches_are_independent()
     {
-        var noActions = new HubFactory().WithWebHostBuilder(b => b.UseSetting("Hub:Actions:Enabled", "false"));
+        using var noActionsBase = new HubFactory(); // disposing only the derived factory would leak this one
+        var noActions = noActionsBase.WithWebHostBuilder(b => b.UseSetting("Hub:Actions:Enabled", "false"));
         using (noActions)
         {
             var keys = noActions.Services.GetRequiredService<DevDash.Hub.Auth.ApiKeyService>();
@@ -436,7 +437,8 @@ public class UpdateTests
             Assert.False((await noActions.Services.GetRequiredService<ActionQueue>().QueueAsync("mac", AgentAction.Fetch("/dev/widget"), "me")).Ok);
         }
 
-        var noUpdates = new HubFactory().WithWebHostBuilder(b => b.UseSetting("Hub:Updates:Enabled", "false"));
+        using var noUpdatesBase = new HubFactory(); // disposing only the derived factory would leak this one
+        var noUpdates = noUpdatesBase.WithWebHostBuilder(b => b.UseSetting("Hub:Updates:Enabled", "false"));
         using (noUpdates)
         {
             var keys = noUpdates.Services.GetRequiredService<DevDash.Hub.Auth.ApiKeyService>();

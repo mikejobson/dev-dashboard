@@ -72,6 +72,12 @@ public static class AgentConfigWriter
         return (agent?["HubUrl"]?.ToString(), hasKey);
     }
 
+    /// <summary>The scan roots the config (after merging) names, as written; empty when it names none.</summary>
+    public static IReadOnlyList<string> Roots(string json) =>
+        Parse(json)[AgentOptions.SectionName]?["Roots"] is JsonArray roots
+            ? [.. roots.Select(r => r?.ToString()).Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r!)]
+            : [];
+
     private static JsonObject Parse(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))

@@ -153,13 +153,8 @@ public sealed class RefreshTests : IDisposable
     [Fact]
     public void The_validator_rejects_a_link_inside_the_roots_that_points_outside_them()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return; // creating a symbolic link needs a privilege there
-        }
-
         var link = Path.Combine(_dev, "sneaky");
-        Directory.CreateSymbolicLink(link, _seed);
+        TestLinks.Directory(link, _seed); // a junction on Windows
 
         Assert.Contains("outside this agent's scan roots", new ActionValidator(new GitRunner(), _monitor).RefreshRefusal(AgentAction.Refresh(link)));
     }

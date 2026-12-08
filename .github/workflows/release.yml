@@ -5,6 +5,12 @@ name: Release
 #     checksums.txt.sig, on a GitHub Release
 #   - the hub image at ghcr.io/<owner>/dev-dashboard-hub:<version> and :latest
 #
+# Nothing is published until everything has passed: the tag must be on main, CI must be green for
+# its commit, Directory.Build.props and CHANGELOG.md must have this version, the tests must pass on
+# Linux, macOS and Windows, the agent must run on macOS and Windows, and the hub image must start.
+# The image is pushed by digest only; the release job tags it (version, major.minor, latest) and
+# publishes the GitHub Release, whose notes are this version's section of CHANGELOG.md.
+#
 # The release is signed with the private key in the DEVDASH_RELEASE_SIGNING_KEY secret (a PEM ECDSA
 # P-256 key; scripts/release-signing-key.sh generate makes one and writes its public half into the
 # source). Agents only install releases signed with it, so a release without the secret, or with a
@@ -26,13 +32,18 @@ env:
   HUB_IMAGE: ghcr.io/${{ github.repository_owner }}/dev-dashboard-hub
 
 jobs:
-  test:
-    name: Build and test
+  check:
+    name: Check the tag
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # to find the CI run for the tagged commit
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # to check the tag is on main
 
       - name: Version from the tag
         id: version
@@ -52,21 +63,101 @@ jobs:
           DEVDASH_RELEASE_SIGNING_KEY: ${{ secrets.DEVDASH_RELEASE_SIGNING_KEY }}
         run: |
           if [ -z "$DEVDASH_RELEASE_SIGNING_KEY" ]; then
-            echo "::error::The DEVDASH_RELEASE_SIGNING_KEY secret is not set. Releases must be signed: see 'Signing key' in the README."
+            echo "::error::The DEVDASH_RELEASE_SIGNING_KEY secret is not set. Releases must be signed: see docs/releasing.md."
             exit 1
           fi
           scripts/release-signing-key.sh check --require-key
           scripts/release-signing-key.sh check-private
 
+      # A build from source (docker compose up --build, dotnet run) reports the version in
+      # Directory.Build.props, so it must be the one being released. A pre-release tag (v1.2.0-rc.1)
+      # needs 1.2.0 there.
+      - name: Directory.Build.props has this version
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          props="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -n 1)"
+          if [ "$props" != "${VERSION%%-*}" ]; then
+            echo "::error file=Directory.Build.props::Directory.Build.props says <Version>$props</Version>, but the tag is $GITHUB_REF_NAME. Set it to ${VERSION%%-*} on main and tag that commit."
+            exit 1
+          fi
+
+      - name: CHANGELOG.md has a section for this version
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          scripts/changelog-section.sh "$VERSION" > release-notes.md
+          echo "Release notes:"
+          cat release-notes.md
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+      # Releases are cut from main, and only from a commit CI has already passed on all three OSes.
+      - name: The tagged commit is on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main. Push the commit to main, wait for CI, then tag it."
+            exit 1
+          fi
+
+      - name: CI passed for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # The CI run for a commit just pushed may still be going: wait up to 45 minutes for it.
+          for _ in $(seq 1 90); do
+            runs="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --event push --json status,conclusion,url)"
+            if [ "$(jq 'map(select(.conclusion == "success")) | length' <<<"$runs")" -gt 0 ]; then
+              echo "CI passed: $(jq -r 'map(select(.conclusion == "success"))[0].url' <<<"$runs")"
+              exit 0
+            fi
+            if [ "$(jq 'map(select(.status != "completed")) | length' <<<"$runs")" -eq 0 ]; then
+              if [ "$(jq length <<<"$runs")" -eq 0 ]; then
+                echo "::error::There is no CI run for $GITHUB_SHA on a push to main. Push it to main and wait for CI to pass before tagging."
+              else
+                echo "::error::CI did not pass for $GITHUB_SHA: $(jq -r 'map(.url) | join(" ")' <<<"$runs")"
+              fi
+              exit 1
+            fi
+            echo "CI for $GITHUB_SHA is still running; waiting."
+            sleep 30
+          done
+          echo "::error::CI for $GITHUB_SHA did not finish within 45 minutes."
+          exit 1
+
+  test:
+    name: Build and test (${{ matrix.os }})
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
 
-      - run: dotnet test DevDash.slnx -c Release -p:Version=${{ steps.version.outputs.version }}
+      # Linux runs in a time zone 14 hours ahead of UTC, so a test that confuses local and UTC days
+      # fails here rather than only just after midnight.
+      - run: dotnet test DevDash.slnx -c Release -p:Version=${{ needs.check.outputs.version }}
+        env:
+          TZ: ${{ runner.os == 'Linux' && 'Pacific/Kiritimati' || '' }}
 
   agent:
     name: Publish agent binaries
-    needs: test
+    needs: [check, test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,7 +170,7 @@ jobs:
       # the target's prebuilt runtime pack. The verify job below runs the results on real macOS
       # and Windows before anything is released.
       - name: Publish all platforms
-        run: scripts/publish-agent.sh "${{ needs.test.outputs.version }}"
+        run: scripts/publish-agent.sh "${{ needs.check.outputs.version }}"
 
       # The private key is only ever in this one step's environment. The script refuses to sign if
       # the secret is missing or is not the other half of the public key in the source.
@@ -93,8 +184,8 @@ jobs:
       - name: Check the Linux binary and the signature
         run: |
           mkdir check && tar -xzf dist/devdash-agent-linux-x64.tar.gz -C check
-          test "$(check/devdash-agent --version)" = "devdash-agent ${{ needs.test.outputs.version }}"
-          test "$(cat dist/version.txt)" = "${{ needs.test.outputs.version }}"
+          test "$(check/devdash-agent --version)" = "devdash-agent ${{ needs.check.outputs.version }}"
+          test "$(cat dist/version.txt)" = "${{ needs.check.outputs.version }}"
           test -s dist/checksums.txt.sig
           check/devdash-agent verify-release dist
 
@@ -107,7 +198,7 @@ jobs:
 
   verify:
     name: Run the binary on ${{ matrix.os }}
-    needs: [test, agent]
+    needs: [check, agent]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -131,25 +222,110 @@ jobs:
             *.zip) unzip -q "dist/${{ matrix.asset }}" -d bin ;;
             *) tar -xzf "dist/${{ matrix.asset }}" -C bin ;;
           esac
-          test "$(bin/devdash-agent --version | tr -d '\r')" = "devdash-agent ${{ needs.test.outputs.version }}"
+          test "$(bin/devdash-agent --version | tr -d '\r')" = "devdash-agent ${{ needs.check.outputs.version }}"
           mkdir -p smoke/Developer && git init -q smoke/Developer/widget
           bin/devdash-agent scan --dry-run --root smoke/Developer | grep '"name": "widget"'
           bin/devdash-agent install --dry-run --hub-url https://devdash.example.ts.net --api-key ddk_release_smoke_test
           # The signature must verify with this platform's crypto too.
           bin/devdash-agent verify-release dist
 
+  # Built, started and pushed by digest only: no tag points at it until the release job, so a release
+  # that fails a check never moves `latest`.
   hub-image:
-    name: Build and push the hub image
-    needs: test
+    name: Build, smoke-test and push the hub image
+    needs: [check, test]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Only the final stage's tiny RUN step executes as arm64; the .NET build cross-compiles natively.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Labels only here; the tags are added by the release job.
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.HUB_IMAGE }}
+
+      - name: Build for amd64 and load it here
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: devdash-hub:release-smoke
+          build-args: |
+            VERSION=${{ needs.check.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start it and check it serves
+        run: scripts/smoke-test-hub.sh devdash-hub:release-smoke
+
+      - name: Build for amd64 and arm64 and push by digest
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.HUB_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            VERSION=${{ needs.check.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    name: Tag the hub image and create the GitHub Release
+    needs: [check, agent, verify, hub-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-dist
+          path: dist
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: notes
+
+      - name: Check the release is complete
+        run: |
+          for file in checksums.txt checksums.txt.sig version.txt; do
+            test -s "dist/$file" || { echo "::error::dist/$file is missing; refusing to publish an unsigned release."; exit 1; }
+          done
+          (cd dist && sha256sum -c checksums.txt)
+          test -s notes/release-notes.md
+
+      # A draft first: drafts are invisible to the install scripts, agents and the hub, so nothing
+      # points at this release until the image is tagged too.
+      - name: Create the release as a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          flags=()
+          case "${{ needs.check.outputs.version }}" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "DevDash ${{ needs.check.outputs.version }}" \
+            --notes-file notes/release-notes.md --draft --verify-tag "${flags[@]}"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -168,44 +344,19 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VERSION=${{ needs.test.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-  release:
-    name: Create the GitHub Release
-    needs: [test, agent, verify, hub-image]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: agent-dist
-          path: dist
-
-      - name: Check the release is complete
+      - name: Tag the hub image
+        env:
+          DIGEST: ${{ needs.hub-image.outputs.digest }}
         run: |
-          for file in checksums.txt checksums.txt.sig version.txt; do
-            test -s "dist/$file" || { echo "::error::dist/$file is missing; refusing to publish an unsigned release."; exit 1; }
-          done
-          (cd dist && sha256sum -c checksums.txt)
+          test -n "$DIGEST"
+          mapfile -t tags < <(jq -r '.tags[]' <<<"$DOCKER_METADATA_OUTPUT_JSON")
+          args=()
+          for tag in "${tags[@]}"; do args+=(-t "$tag"); done
+          docker buildx imagetools create "${args[@]}" "$HUB_IMAGE@$DIGEST"
+          docker buildx imagetools inspect "${tags[0]}"
 
-      - name: Create the release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          flags=()
-          case "${{ needs.test.outputs.version }}" in *-*) flags+=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "DevDash ${{ needs.test.outputs.version }}" \
-            --generate-notes --verify-tag "${flags[@]}"
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false

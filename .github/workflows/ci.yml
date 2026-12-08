@@ -46,8 +46,12 @@ jobs:
       - name: Build
         run: dotnet build DevDash.slnx -c Release --no-restore
 
+      # Linux runs in a time zone 14 hours ahead of UTC, so a test that confuses local and UTC days
+      # fails here rather than only just after midnight.
       - name: Test
         run: dotnet test DevDash.slnx -c Release --no-build
+        env:
+          TZ: ${{ runner.os == 'Linux' && 'Pacific/Kiritimati' || '' }}
 
       # The release ships self-contained single-file binaries; make sure one really starts here.
       - name: Publish the agent as a single file
@@ -107,8 +111,10 @@ jobs:
           [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/install.ps1), [ref] $null, [ref] $errors) | Out-Null
           if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
 
+  # Built and started: some faults (no _framework/blazor.web.js, a data folder the hub cannot
+  # write) only show when the container runs. The release workflow runs the same check.
   hub-image:
-    name: Build the hub image
+    name: Build and start the hub image
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,5 +127,16 @@ jobs:
           context: .
           platforms: linux/amd64
           push: false
+          load: true
+          tags: devdash-hub:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Start it and check it serves
+        run: scripts/smoke-test-hub.sh devdash-hub:ci
+
+      - name: The compose file is valid
+        run: |
+          cp .env.example .env
+          sed -i 's/^TS_AUTHKEY=$/TS_AUTHKEY=tskey-auth-ci-placeholder/' .env
+          docker compose config --quiet

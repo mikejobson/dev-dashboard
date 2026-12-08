@@ -58,8 +58,12 @@ embedded_body() { # <file>
 
 # The base64 body of a PEM public key file, on one line. Fails unless it is a P-256 public key.
 pem_body() { # <public-key.pem>
-  openssl pkey -pubin -in "$1" -noout -text 2>/dev/null | grep -Eq 'prime256v1|P-256' \
-    || fail "$1 is not an ECDSA P-256 (prime256v1) public key."
+  # Not "| grep -q": grep can exit before openssl finishes writing, and pipefail would then fail.
+  key_text="$(openssl pkey -pubin -in "$1" -noout -text 2>/dev/null)" || key_text=""
+  case "$key_text" in
+    *prime256v1* | *P-256*) ;;
+    *) fail "$1 is not an ECDSA P-256 (prime256v1) public key." ;;
+  esac
   openssl pkey -pubin -in "$1" -pubout 2>/dev/null | grep -v -- '-----' | tr -d ' \t\r\n'
 }
 
@@ -128,7 +132,7 @@ embedded_pem() { # <out file>
 # Puts the private key from the environment into a file only this user can read; removed on exit.
 private_key_from_env() {
   [ -n "${DEVDASH_RELEASE_SIGNING_KEY:-}" ] \
-    || fail "the $secret_name secret is not set. A release must be signed: see 'Signing key' in the README."
+    || fail "the $secret_name secret is not set. A release must be signed: see 'Signing key' in docs/releasing.md."
   work="$(mktemp -d)"
   trap 'rm -rf "$work"' EXIT
   (umask 077 && printf '%s\n' "$DEVDASH_RELEASE_SIGNING_KEY" >"$work/private.pem")

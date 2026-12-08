@@ -76,6 +76,21 @@ public sealed class ServiceInstallTests : IDisposable
     }
 
     [Fact]
+    public void The_switches_run_accepts_are_accepted_and_saved_by_install()
+    {
+        var request = InstallRequest.Parse(["--no-disk", "--no-dev-servers", "--no-deps", "--no-t3", "--no-watch"]);
+
+        Assert.Null(request.Error);
+        Assert.Equal("false", request.Settings["Disk:Enabled"]);
+        Assert.Equal("false", request.Settings["DevServers:Enabled"]);
+
+        using var doc = JsonDocument.Parse(AgentConfigWriter.Merge(null, request, "/k"));
+        var agent = doc.RootElement.GetProperty("Agent");
+        Assert.Equal(JsonValueKind.False, agent.GetProperty("Disk").GetProperty("Enabled").ValueKind);
+        Assert.Equal(JsonValueKind.False, agent.GetProperty("DevServers").GetProperty("Enabled").ValueKind);
+    }
+
+    [Fact]
     public void The_api_key_can_come_from_a_file_or_the_environment()
     {
         Assert.Equal("from-file", InstallRequest.Parse(["--api-key-file", "k.txt"], readFile: _ => "from-file\n", environmentKey: "from-env").ApiKey);
@@ -198,6 +213,21 @@ public sealed class ServiceInstallTests : IDisposable
         Assert.Equal(0, exit);
         Assert.Empty(_runner.Commands);
         Assert.True(File.Exists(Path.Combine(_home, ".config", "systemd", "user", "devdash-agent.service")));
+    }
+
+    [Fact]
+    public async Task Install_warns_about_a_scan_root_that_does_not_exist_but_still_installs()
+    {
+        Directory.CreateDirectory(Path.Combine(_home, "Developer"));
+        var missing = Path.Combine(_home, "nowhere");
+
+        var exit = await Cli(Mac).InstallAsync(InstallRequest.Parse(["--hub-url", "https://hub", "--api-key", "k", "--root", "~/Developer", "--root", missing, "--no-start"]), CancellationToken.None);
+
+        Assert.Equal(0, exit);
+        var warnings = _err.ToString();
+        Assert.Contains($"scan root {missing} does not exist", warnings);
+        Assert.DoesNotContain("Developer", warnings); // ~ is expanded against the install's home folder
+        Assert.True(File.Exists(Mac.ConfigFile));
     }
 
     [Fact]

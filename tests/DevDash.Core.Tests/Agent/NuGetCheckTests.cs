@@ -206,14 +206,9 @@ public sealed class NuGetCheckTests : IDisposable
         Assert.Empty(_feed.Requests);
     }
 
-    [Fact]
+    [UnixFact("file symbolic links need developer mode")]
     public async Task An_assets_file_that_is_a_link_out_of_the_repo_is_not_read()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return; // symbolic links need developer mode there
-        }
-
         Write("Widget.sln", "");
         Write("src/App/App.csproj", "<Project />");
         var elsewhere = Path.Combine(_machine.Dir("elsewhere"), "project.assets.json");

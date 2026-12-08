@@ -58,8 +58,12 @@ embedded_body() { # <file>
 
 # The base64 body of a PEM public key file, on one line. Fails unless it is a P-256 public key.
 pem_body() { # <public-key.pem>
-  openssl pkey -pubin -in "$1" -noout -text 2>/dev/null | grep -Eq 'prime256v1|P-256' \
-    || fail "$1 is not an ECDSA P-256 (prime256v1) public key."
+  # Not "| grep -q": grep can exit before openssl finishes writing, and pipefail would then fail.
+  key_text="$(openssl pkey -pubin -in "$1" -noout -text 2>/dev/null)" || key_text=""
+  case "$key_text" in
+    *prime256v1* | *P-256*) ;;
+    *) fail "$1 is not an ECDSA P-256 (prime256v1) public key." ;;
+  esac
   openssl pkey -pubin -in "$1" -pubout 2>/dev/null | grep -v -- '-----' | tr -d ' \t\r\n'
 }
 

@@ -284,18 +284,15 @@ public sealed class SafetyCollector(GitRunner git, IOptionsMonitor<AgentOptions>
 
     private async Task<TagFacts> TagsAsync(string path, Func<string[], Task<GitResult>> run, SafetyRequest request, CancellationToken ct)
     {
-        var listed = await run(["for-each-ref", "--format=%(objectname)%1f%(refname)", "refs/tags"]).ConfigureAwait(false);
+        var listed = RepoScanner.Required(await run(["for-each-ref", "--format=%(objectname)%1f%(refname)", "refs/tags"]).ConfigureAwait(false), "the tags");
         var local = new SortedDictionary<string, string>(StringComparer.Ordinal);
         const string prefix = "refs/tags/";
-        if (listed.Ok)
+        foreach (var line in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            foreach (var line in listed.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            var f = line.TrimEnd('\r').Split(Sep);
+            if (f.Length == 2 && f[1].StartsWith(prefix, StringComparison.Ordinal))
             {
-                var f = line.TrimEnd('\r').Split(Sep);
-                if (f.Length == 2 && f[1].StartsWith(prefix, StringComparison.Ordinal))
-                {
-                    local[f[1][prefix.Length..]] = f[0];
-                }
+                local[f[1][prefix.Length..]] = f[0];
             }
         }
 

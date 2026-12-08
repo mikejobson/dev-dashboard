@@ -68,6 +68,7 @@ public sealed class FindingsService(
         var findings = engine.Evaluate(new CleanupContext
         {
             Machines = snapshots.Machines.Select(m => m.Snapshot).ToList(),
+            OfflineMachines = snapshots.Machines.Where(m => !snapshots.IsOnline(m)).Select(m => m.MachineId).ToHashSet(StringComparer.OrdinalIgnoreCase),
             RemoteRepos = gh.LocalRemotes,
             PullRequests = gh.PullRequests,
             Now = now,

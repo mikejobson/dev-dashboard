@@ -135,6 +135,18 @@ public sealed class StaleWorktreeRule : ICleanupRule
 
                 foreach (var child in container.Children.Where(c => c.Kind == EntryKind.NonGitFolder))
                 {
+                    // The agent sends a working tree it could not read (git timed out, say) as a folder with an
+                    // error: it still has its .git link, and is no orphan.
+                    if (child.Error is not null)
+                    {
+                        yield return this.ForEntry(snapshot, child, FindingSeverity.Low,
+                            $"Worktree folder could not be read: {container.Name}/{child.Name}",
+                            $"The agent could not read this folder as a git working tree ({child.Error}). It is not known to be an orphan; nothing is suggested until a scan can read it.",
+                            [Inspect("Ask git about it", GitCmd(child.Path, "status --short --branch"))],
+                            "unreadable");
+                        continue;
+                    }
+
                     yield return this.ForEntry(snapshot, child, FindingSeverity.Medium,
                         $"Orphaned worktree folder: {container.Name}/{child.Name}",
                         "This folder sits in a worktree folder but has no .git link, so git no longer knows about it. "

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using DevDash.Contracts;
 using Microsoft.Extensions.Logging;
@@ -41,6 +42,13 @@ public sealed class MachineScanner
     private readonly T3Code.T3Service? _t3;
     private readonly Disk.DiskService? _disk;
     private readonly DevServers.DevServerCollector? _devServers;
+
+    /// <summary>
+    /// The last git state each repository was read with, and when. When a later scan cannot read it (git timed out
+    /// on a busy machine, say), the snapshot carries this, flagged stale, rather than a plain folder: its branches
+    /// and safety facts do not vanish from the dashboard for one scan, and nothing destructive is offered from it.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, (DevEntry Entry, DateTimeOffset At)> _lastGood = new(StringComparer.Ordinal);
 
     /// <summary>
     /// The machine facts read afresh with every push (§21): the last disk report (measured in the background, only read
@@ -106,12 +114,13 @@ public sealed class MachineScanner
             targets.AddRange(TopLevel(root).Select(path => (root, path)));
         }
 
-        var entries = new DevEntry[targets.Count];
+        var found = new DevEntry?[targets.Count];
         await Parallel.ForEachAsync(
             Enumerable.Range(0, targets.Count),
             new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxParallelism), CancellationToken = ct },
-            async (i, token) => entries[i] = await ScanEntryAsync(targets[i].Root, targets[i].Path, request, options.WorktreeContainerDepth, token).ConfigureAwait(false))
+            async (i, token) => found[i] = await ScanEntrySafelyAsync(targets[i].Root, targets[i].Path, request, options.WorktreeContainerDepth, useLastGood: true, token).ConfigureAwait(false))
             .ConfigureAwait(false);
+        var entries = found.Where(e => e is not null).Select(e => e!).ToArray();
 
         if (request.Sizes != SizeMode.CachedOnly)
         {
@@ -200,7 +209,12 @@ public sealed class MachineScanner
             return null;
         }
 
-        var entry = await ScanEntryAsync(root, path, request, _options.CurrentValue.WorktreeContainerDepth, ct).ConfigureAwait(false);
+        var entry = await ScanEntrySafelyAsync(root, path, request, _options.CurrentValue.WorktreeContainerDepth, useLastGood: true, ct).ConfigureAwait(false);
+        if (entry is null)
+        {
+            return null;
+        }
+
         if (request.Sizes != SizeMode.CachedOnly)
         {
             _sizes.Save();
@@ -217,10 +231,51 @@ public sealed class MachineScanner
     /// <summary>
     /// Scans one folder as an entry of its own, wherever it sits under <paramref name="root"/>: a top-level
     /// repository, or a working tree inside a worktree folder. Used to look at a project once more
-    /// before it is removed. It is not put into any snapshot.
+    /// before it is removed. It is not put into any snapshot, and never falls back to an earlier scan:
+    /// what it returns is what the folder is now, or a folder with <see cref="DevEntry.Error"/> set.
     /// </summary>
     public Task<DevEntry> ScanRepoAsync(string root, string path, ScanRequest request, CancellationToken ct) =>
-        ScanEntryAsync(root, path, request, containerDepth: 0, ct);
+        ScanEntryAsync(root, path, request, containerDepth: 0, useLastGood: false, ct);
+
+    /// <summary>
+    /// One entry, whatever goes wrong in it: an exception scanning one folder (a manifest that is not what it
+    /// should be, a file deleted half way through) costs that entry, never the whole snapshot. Null when the
+    /// entry vanished while it was being read.
+    /// </summary>
+    private async Task<DevEntry?> ScanEntrySafelyAsync(string root, string path, ScanRequest request, int containerDepth, bool useLastGood, CancellationToken ct)
+    {
+        try
+        {
+            return await ScanEntryAsync(root, path, request, containerDepth, useLastGood, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            if (!File.Exists(path) && !Directory.Exists(path))
+            {
+                return null;
+            }
+
+            _logger.LogWarning("Could not scan {Path}: {Error}", path, ex.Message);
+            var error = $"Could not be scanned: {ex.Message}";
+            if (useLastGood && Stale(path, error) is { } stale)
+            {
+                return stale;
+            }
+
+            return new DevEntry
+            {
+                Root = root,
+                Name = Path.GetFileName(path),
+                Path = path,
+                Kind = File.Exists(path) ? EntryKind.LooseFile : EntryKind.NonGitFolder,
+                Error = error,
+            };
+        }
+    }
+
+    /// <summary>The last good scan of a repository, marked as stale with why this one failed. Null when there is none.</summary>
+    private DevEntry? Stale(string path, string error) =>
+        _lastGood.TryGetValue(path, out var good) ? good.Entry with { Error = error, StaleSince = good.At } : null;
 
     private static IEnumerable<string> TopLevel(string dir)
     {
@@ -237,7 +292,7 @@ public sealed class MachineScanner
         }
     }
 
-    private async Task<DevEntry> ScanEntryAsync(string root, string path, ScanRequest request, int containerDepth, CancellationToken ct)
+    private async Task<DevEntry> ScanEntryAsync(string root, string path, ScanRequest request, int containerDepth, bool useLastGood, CancellationToken ct)
     {
         var name = Path.GetFileName(path);
         if (File.Exists(path))
@@ -260,7 +315,7 @@ public sealed class MachineScanner
             {
                 var git = await _repos.ScanAsync(path, request.AllowFetch, ct, request.ForcedFetch, request.JustFetched).ConfigureAwait(false);
                 var stats = Walk(path, request);
-                return new DevEntry
+                var entry = new DevEntry
                 {
                     Root = root,
                     Name = name,
@@ -273,11 +328,15 @@ public sealed class MachineScanner
                     Pins = _options.CurrentValue.Toolchains.Enabled ? Toolchains.PinReader.Read(path) : null,
                     Dependencies = _options.CurrentValue.Dependencies.Enabled ? _dependencies?.HealthOf(path) : null,
                 };
+                _lastGood[path] = (entry, _time.GetUtcNow());
+                return entry;
             }
             catch (GitScanException ex)
             {
+                // A repository that was read before keeps that state, flagged stale. One that never was is sent
+                // as a folder with the error: never as a plain folder that git "no longer knows about".
                 _logger.LogWarning("Could not read {Path} as a git repo: {Error}", path, ex.Message);
-                return Folder(root, path, request) with { Error = ex.Message };
+                return (useLastGood ? Stale(path, ex.Message) : null) ?? Folder(root, path, request) with { Error = ex.Message };
             }
         }
 
@@ -286,7 +345,10 @@ public sealed class MachineScanner
             var children = new List<DevEntry>();
             foreach (var child in TopLevel(path).Where(Directory.Exists))
             {
-                children.Add(await ScanEntryAsync(root, child, request, containerDepth - 1, ct).ConfigureAwait(false));
+                if (await ScanEntrySafelyAsync(root, child, request, containerDepth - 1, useLastGood, ct).ConfigureAwait(false) is { } scanned)
+                {
+                    children.Add(scanned);
+                }
             }
 
             DateTimeOffset?[] times = [.. children.Select(c => c.LastModified)];

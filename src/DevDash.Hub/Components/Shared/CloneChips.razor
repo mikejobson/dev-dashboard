@@ -3,6 +3,11 @@
 @if (Clone.Git is { } git)
 {
     <div class="chips">
+        @if (Clone.Entry.StaleSince is { } since)
+        {
+            @* The latest scan could not read the repository: what follows is its state as of the last scan that could. *@
+            <span class="chip warn stale-scan" title="@($"The latest scan could not read this repository ({Clone.Entry.Error}). This is its state as of {Fmt.Ago(since, Time.GetUtcNow())}. Nothing is offered to fix or remove until a scan reads it again.")">stale: scan failed</span>
+        }
         @if (ShowBranch)
         {
             <span class="chip branch" title="@(git.Branch ?? "detached HEAD")">@(git.Branch ?? $"detached @ {Fmt.Sha(git.HeadSha)}")</span>

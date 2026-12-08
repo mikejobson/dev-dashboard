@@ -406,6 +406,14 @@ public sealed record DevEntry
     public string? Error { get; init; }
 
     /// <summary>
+    /// Set when this scan could not read the repository (git failed or timed out, see <see cref="Error"/>) and
+    /// <see cref="Git"/> is the state from the last scan that could, taken at this time. Such state may be out
+    /// of date: the hub shows it as stale, never calls it safe to remove, and offers no fix from it. Null for
+    /// a fresh scan, and from agents before 0.8.4, which sent the folder as a plain folder instead.
+    /// </summary>
+    public DateTimeOffset? StaleSince { get; init; }
+
+    /// <summary>
     /// The tool versions the folder's own files ask for (<c>global.json</c>, <c>.nvmrc</c>,
     /// <c>.python-version</c>…). Null when it pins nothing, and from agents before 0.6.0.
     /// </summary>

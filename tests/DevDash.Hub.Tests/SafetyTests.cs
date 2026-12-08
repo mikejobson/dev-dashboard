@@ -113,6 +113,27 @@ public class SafetyTests
     }
 
     [Fact]
+    public async Task A_repo_shown_from_an_earlier_scan_is_marked_stale_and_not_safe_to_remove()
+    {
+        using var factory = new HubFactory();
+        var store = factory.Services.GetRequiredService<SnapshotStore>();
+        var stale = Repo("flaky", Git("/dev/flaky", "acme/flaky"), touchedDaysAgo: 300, bytes: 1024) with
+        {
+            StaleSince = Now.AddHours(-3),
+            Error = "could not list the branches: git timed out",
+        };
+        await store.IngestAsync(Snapshot("laptop", stale));
+
+        var repo = await GetAsync(factory, "/repo?key=github.com%2Facme%2Fflaky");
+        Assert.Contains("stale: scan failed", repo);
+        Assert.Contains("could not list the branches: git timed out", repo);
+
+        var safety = await GetAsync(factory, "/safety");
+        Assert.Matches(new Regex(@"Safe to remove <span class=""muted small"">0</span>|Nothing is safe to remove"), safety);
+        Assert.DoesNotContain("safe project</button>", safety);
+    }
+
+    [Fact]
     public async Task The_page_lists_what_is_at_risk_and_what_is_safe_to_remove_with_the_space_freed()
     {
         using var factory = await SeededAsync();

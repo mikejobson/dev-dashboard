@@ -51,7 +51,7 @@ public sealed class RepoScanner
         var commonDir = dirLines.Length > 0 ? dirLines[0] : Path.Combine(path, ".git");
         var gitDir = dirLines.Length > 1 ? dirLines[1] : commonDir;
 
-        var remotes = RemoteListParser.Parse((await Run("remote", "-v").ConfigureAwait(false)).StdOut);
+        var remotes = RemoteListParser.Parse(Required(await Run("remote", "-v").ConfigureAwait(false), "the remotes"));
 
         var fetched = justFetched;
         if (allowFetch && !justFetched)
@@ -82,7 +82,7 @@ public sealed class RepoScanner
         }
 
         var branches = ForEachRefParser.Parse(
-            (await Run("for-each-ref", "--format=" + ForEachRefParser.Format, "refs/heads").ConfigureAwait(false)).StdOut);
+            Required(await Run("for-each-ref", "--format=" + ForEachRefParser.Format, "refs/heads").ConfigureAwait(false), "the branches"));
 
         // Default branch: what origin/HEAD points at, else a conventional local name.
         string? defaultBranch = null;
@@ -146,11 +146,11 @@ public sealed class RepoScanner
         // Branches whose unpushed commits are on the trunk under other names (squash merged, rebased).
         branches = await _squash.DetectAsync(path, graphTrunk, branches, timeout, ct).ConfigureAwait(false);
 
-        var worktrees = WorktreeListParser.Parse((await Run("worktree", "list", "--porcelain").ConfigureAwait(false)).StdOut);
+        var worktrees = WorktreeListParser.Parse(Required(await Run("worktree", "list", "--porcelain").ConfigureAwait(false), "the worktrees"));
 
         // T3 Code's own worktrees (~/.t3/worktrees/…) are reported here, on the repository they belong to, and marked as T3's.
         worktrees = T3Code.T3Locator.MarkOwned(worktrees, _options.CurrentValue.T3.WorktreesFolder());
-        var stashes = StashListParser.Parse((await Run("stash", "list", "--format=" + StashListParser.Format).ConfigureAwait(false)).StdOut);
+        var stashes = StashListParser.Parse(Required(await Run("stash", "list", "--format=" + StashListParser.Format).ConfigureAwait(false), "the stashes"));
 
         // The commit each stash was made on, so the branch map can pin it to a commit.
         if (stashes.Count > 0)
@@ -364,6 +364,13 @@ public sealed class RepoScanner
         var result = await run(["log", "-1", "--format=%ct", "--end-of-options", rev]).ConfigureAwait(false);
         return result.Ok && long.TryParse(result.StdOut.Trim(), out var t) ? t : null;
     }
+
+    /// <summary>
+    /// The output of a call the safety verdict depends on. A failed or timed-out one is not "no branches" or
+    /// "no stashes": it is unknown, so the scan of this repository fails and the last good state is kept, stale.
+    /// </summary>
+    internal static string Required(GitResult result, string what) =>
+        result.Ok ? result.StdOut : throw new GitScanException($"could not list {what}: {(result.TimedOut ? "git timed out" : result.StdErr.Trim())}");
 
     private static bool PathsEqual(string a, string b) =>
         string.Equals(a.TrimEnd('/', '\\'), b.TrimEnd('/', '\\'), OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);

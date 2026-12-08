@@ -215,6 +215,15 @@ public static class RepoSafety
             return Finish(entry, reasons, includeRepository: true);
         }
 
+        // State carried over from an earlier scan because the latest one could not read the repository: the
+        // facts may have changed since, so it is never safe on their strength.
+        if (entry.StaleSince is { } since)
+        {
+            reasons.Add(Reason(SafetyReasonKind.StaleScan, SafetyEffect.Unknown,
+                $"The latest scan could not read it ({entry.Error ?? "git failed"}); this is its state as of {since.UtcDateTime:yyyy-MM-dd HH:mm} UTC",
+                since: since));
+        }
+
         var facts = git.Safety;
         WorkingTree(git, facts, now, reasons);
         if (includeRepository)

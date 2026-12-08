@@ -149,13 +149,21 @@ var app = builder.Build();
 // Create the schema, make sure an agent key exists, and load the last known state.
 await using (var db = await app.Services.GetRequiredService<IDbContextFactory<DevDashDbContext>>().CreateDbContextAsync())
 {
-    await db.Database.EnsureCreatedAsync();
-
-    // EnsureCreated does nothing for a database made by an earlier version, so add any tables it lacks.
-    var added = await SchemaUpgrade.CreateMissingTablesAsync(db);
-    if (added.Count > 0)
+    // EnsureCreated does nothing for a database made by an earlier version, so this also adds what it lacks, and
+    // refuses one this hub cannot use (written by a newer hub, or missing what it cannot add) before anything reads it.
+    try
     {
-        app.Logger.LogInformation("Added to the existing database: {Names}", string.Join(", ", added));
+        var added = await SchemaUpgrade.UpgradeAsync(db);
+        if (added.Count > 0)
+        {
+            app.Logger.LogInformation("Added to the existing database: {Names}", string.Join(", ", added));
+        }
+    }
+    catch (SchemaMismatchException ex)
+    {
+        app.Logger.LogCritical("The hub cannot start on this database: {Reason}", ex.Message);
+        Console.Error.WriteLine($"The hub cannot start on this database: {ex.Message}");
+        return 1;
     }
 }
 

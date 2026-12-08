@@ -18,8 +18,9 @@ namespace DevDash.Agent.Actions;
 /// The order is what makes it safe: check the project as for a removal, write the archive under a temporary
 /// name, read it back and compare every entry with what was walked, walk the folder again to see that nothing
 /// changed meanwhile, give the archive its name and write its manifest, and only then move the folder to the
-/// trash. Any failure before the last step deletes what was written and leaves the folder alone; a failed move
-/// to the trash deletes the archive too, so the action either did everything or nothing.
+/// trash. Any failure before the manifest is written deletes what was written and leaves the folder alone. Once the
+/// archive is checked and has its manifest it is kept: a move to the trash that fails is reported as "archived, folder
+/// not removed", with the archive in the result, because a failed move may already have taken part of the folder.
 /// </para>
 /// </summary>
 public sealed class ArchiveActions(
@@ -252,15 +253,24 @@ public sealed class ArchiveActions(
             };
             WriteManifest(manifestPath, manifest);
 
+            // From here the archive is complete and checked: it is kept whatever happens to the folder. A move to the
+            // trash that fails may have taken part of the folder with it, and then the archive is the only whole copy.
+            finished = true;
+            var archived = new ArchiveResult { ArchivePath = archivePath, ManifestPath = manifestPath, Manifest = manifest };
             logger.LogWarning("Archived {Path} to {Archive} ({Files} files, {Bytes} bytes, sha256 {Sha}); moving the folder to {Trash}", path, archivePath, manifest.FileCount, manifest.TotalBytes, sha, trash.Name);
             var moved = trash.Move(path);
             if (!moved.Ok)
             {
-                logger.LogWarning("Could not move {Path} to {Trash}: {Error}. Deleting the archive again.", path, trash.Name, moved.Error);
-                return Fail(stopwatch, path, $"Archived, but could not move {path} to {trash.Name}: {moved.Error}. The archive was deleted again so that nothing is half done; the folder is as it was.");
+                logger.LogWarning("Could not move {Path} to {Trash}: {Error}. The archive {Archive} is kept.", path, trash.Name, moved.Error);
+                return new ActionOutcome(false, 1, AgentActions.Truncate(
+                    $"Archived {path} to {archivePath} and checked it ({manifest.FileCount:N0} files; SHA-256 {sha}), but could not move the folder to {trash.Name}: {moved.Error}\n"
+                    + $"The archive and its manifest are kept, and can be restored from the dashboard. {path} was not removed: look at it before you remove it yourself. "
+                    + $"If part of it went to {trash.Name} after all, the archive still has all of it."), [path], stopwatch.ElapsedMilliseconds)
+                {
+                    Archive = archived,
+                };
             }
 
-            finished = true;
             removals?.Record(path, state.Remotes.Select(r => r.Url), _time.GetUtcNow());
             var where = moved.Location is null || moved.Location == trash.Name ? trash.Name : $"{trash.Name} ({moved.Location})";
             List<string> lines =
@@ -274,7 +284,7 @@ public sealed class ArchiveActions(
             ];
             return new ActionOutcome(true, 0, AgentActions.Truncate(string.Join('\n', lines.Where(l => l.Length > 0))), [path], stopwatch.ElapsedMilliseconds)
             {
-                Archive = new ArchiveResult { ArchivePath = archivePath, ManifestPath = manifestPath, Manifest = manifest },
+                Archive = archived,
             };
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)

@@ -476,13 +476,31 @@ public sealed class ArchiveTests : IDisposable
     }
 
     [Fact]
-    public async Task A_failed_move_to_the_trash_deletes_the_archive_again()
+    public async Task A_failed_move_to_the_trash_keeps_the_checked_archive_and_says_the_folder_is_still_there()
     {
+        MakeAtRisk();
         var outcome = await Run(await ArchiveOf(Widget), Archives(trash: new BrokenTrash()));
+
+        // Not a success: the folder was not removed. But the archive was written and checked, and a failed move may
+        // already have taken part of the folder, so the archive is kept and reported, to be recorded and restorable.
         Assert.False(outcome.Succeeded, outcome.Output);
-        Assert.Contains("archive was deleted again", outcome.Output);
+        Assert.False(outcome.Refused);
+        Assert.Contains("could not move the folder to the trash", outcome.Output);
+        Assert.Contains("The archive and its manifest are kept", outcome.Output);
+        Assert.Contains($"{Widget} was not removed", outcome.Output);
         Assert.True(Directory.Exists(Widget));
-        Assert.Empty(ArchiveFolderFiles());
+        Assert.Equal([Widget], outcome.AffectedPaths);
+
+        var manifest = ManifestOf(outcome);
+        Assert.Equal(2, ArchiveFolderFiles().Length); // the archive and its manifest, no .partial
+        Assert.Equal(ProjectArchive.Sha256Of(outcome.Archive!.ArchivePath, CancellationToken.None), manifest.ArchiveSha256);
+        Assert.False(_removals.Allows(Widget, _origin)); // nothing was removed, so no re-clone is due
+
+        // It restores like any other archive, into a folder that is free.
+        var elsewhere = Path.Combine(_dev, "widget-restored");
+        var restored = await Run(AgentAction.RestoreArchive(outcome.Archive.ArchivePath, manifest.ArchiveSha256, elsewhere));
+        Assert.True(restored.Succeeded, restored.Output);
+        Assert.Equal("only here\n", File.ReadAllText(Path.Combine(elsewhere, "local.txt")));
     }
 
     [Fact]

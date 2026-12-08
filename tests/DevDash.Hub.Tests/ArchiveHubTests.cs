@@ -258,6 +258,37 @@ public class ArchiveHubTests
         Assert.Empty(await TombstoneRowsAsync(factory));
     }
 
+    [Fact]
+    public async Task An_archive_whose_folder_could_not_go_to_the_trash_is_recorded_and_restorable()
+    {
+        var (factory, agent) = await HubAsync();
+        using var _ = factory;
+        Assert.True((await Queue(factory).QueueAsync("mac", ArchiveOf(factory, "old"), "me")).Ok);
+        var claimed = Assert.Single(await ClaimAsync(agent));
+
+        // A 0.9.0 agent keeps a checked archive when the move to the trash fails, and says so with the failure.
+        (await ResultAsync(agent, claimed.Id, new ActionResultRequest
+        {
+            Succeeded = false,
+            ExitCode = 1,
+            Output = "Archived /dev/old to /Volumes/nas/archive/old-20261120-101112.tar.gz and checked it, but could not move the folder to the Trash.",
+            Archive = Archived("old"),
+        })).EnsureSuccessStatusCode();
+
+        var row = Assert.Single(await TombstoneRowsAsync(factory));
+        Assert.NotNull(row.RemovedAt);
+        Assert.Equal("/Volumes/nas/archive/old-20261120-101112.tar.gz", row.ArchivePath);
+        Assert.Equal(ArchiveSha, row.ArchiveSha256);
+
+        // The folder is still reported, and the archive is listed beside it, ready to restore somewhere free.
+        Assert.Contains(factory.Services.GetRequiredService<SafetyService>().Get(), r => r.Entry.Name == "old");
+        var listed = Assert.Single(await factory.Services.GetRequiredService<TombstoneStore>().ListAsync());
+        Assert.True(listed.IsArchived);
+        Assert.NotNull(listed.RestoreAction("/dev/old-restored"));
+        var page = await PageAsync(factory, "/safety");
+        Assert.Contains("could not move the folder", page);
+    }
+
     // ---- claiming and leases ----------------------------------------------------------------------
 
     [Fact]

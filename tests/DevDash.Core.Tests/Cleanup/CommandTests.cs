@@ -356,12 +356,16 @@ public class CleanupScriptTests
             """
             # DevDash cleanup: Local branches merged into the default branch on mac, generated 2026-11-18 09:30 UTC
             # Read it before you run it. Each command stands alone; delete the ones you do not want.
+            # It only runs on mac: anywhere else it stops before the first command.
+            if [ "$(hostname | cut -d. -f1 | tr '[:upper:]' '[:lower:]')" = 'mac' ]; then
 
             # widget: 1 branch merged into main
             git -C '/dev/widget' branch -d 'old'
 
             # gadget: 1 branch merged into main
             git -C '/dev/gadget' branch -d 'old'
+
+            else echo 'This DevDash cleanup script is for mac, not this machine. Nothing was run.' >&2; fi
 
             """.ReplaceLineEndings("\n"),
             mac.Text);
@@ -383,7 +387,7 @@ public class CleanupScriptTests
         Assert.Equal(2, scripts.Count);
         var mac = scripts.Single(s => s.MachineId == "mac");
         var desktop = scripts.Single(s => s.MachineId == "desktop");
-        static List<string> Runnable(MachineScript script) => script.Text.Split('\n').Where(l => l.Length > 0 && !l.StartsWith('#')).ToList();
+        static List<string> Runnable(MachineScript script) => script.Text.Split('\n').Where(l => l.Length > 0 && !l.StartsWith('#') && !l.StartsWith("if [") && !l.StartsWith("else echo")).ToList();
         Assert.Equal(["git -C '/dev/widget-on-mac' pull --rebase", "git -C '/dev/widget-on-mac' push 'origin' 'main'"], Runnable(mac));
         Assert.Equal(["git -C '/dev/widget-on-desktop' pull --rebase", "git -C '/dev/widget-on-desktop' push 'origin' 'main'"], Runnable(desktop));
     }
@@ -417,7 +421,44 @@ public class CleanupScriptTests
         var script = Assert.Single(CleanupScript.Build("Rule\ntitle", [finding], At));
 
         var runnable = script.Text.Split('\n').Where(l => l.Length > 0 && !l.StartsWith('#')).ToList();
-        Assert.Equal(["git -C '/dev/widget' worktree prune"], runnable);
+        Assert.Equal(
+            [
+                "if [ \"$(hostname | cut -d. -f1 | tr '[:upper:]' '[:lower:]')\" = 'mac host' ]; then",
+                "git -C '/dev/widget' worktree prune",
+                "else echo 'This DevDash cleanup script is for mac host, not this machine. Nothing was run.' >&2; fi",
+            ],
+            runnable);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_script_only_runs_on_the_machine_it_was_made_for(bool here)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // the scripts are for a POSIX shell
+        }
+
+        var marker = Path.Combine(Directory.CreateTempSubdirectory("devdash-script-").FullName, "ran");
+        var finding = new Finding
+        {
+            RuleId = "x", Severity = FindingSeverity.Low, Title = "t", Explanation = "", Fingerprint = "f",
+            MachineId = "m", MachineName = here ? Environment.MachineName.ToUpperInvariant() : "some-other-machine",
+            Commands = [new FindingCommand { Label = "Fix", Command = "touch " + AgentActions.ShellQuote(marker), Kind = CommandKind.Fix }],
+        };
+
+        var script = Assert.Single(CleanupScript.Build("Rule", [finding], At));
+        var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardError = true, RedirectStandardOutput = true };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add(script.Text);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+
+        Assert.Equal(here, File.Exists(marker));
+        Assert.Equal(here, !error.Contains("Nothing was run", StringComparison.Ordinal));
+        Directory.Delete(Path.GetDirectoryName(marker)!, recursive: true);
     }
 }
 

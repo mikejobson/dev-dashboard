@@ -1,3 +1,4 @@
+using DevDash.Contracts;
 using System.Globalization;
 using System.Text;
 
@@ -49,6 +50,14 @@ public static class CleanupScript
                 text.Append(CultureInfo.InvariantCulture,
                     $"# DevDash cleanup: {OneLine(ruleTitle)} on {OneLine(m.Name)}, generated {now.UtcDateTime:yyyy-MM-dd HH:mm} UTC\n");
                 text.Append("# Read it before you run it. Each command stands alone; delete the ones you do not want.\n");
+                var host = m.Id is null ? null : HostOf(m.Name);
+                if (host is not null)
+                {
+                    // Paths and branch names mean something else (or nothing) on another machine.
+                    text.Append(CultureInfo.InvariantCulture, $"# It only runs on {host}: anywhere else it stops before the first command.\n");
+                    text.Append(GuardOpen(host)).Append('\n');
+                }
+
                 foreach (var (finding, commands) in m.Items)
                 {
                     text.Append('\n').Append("# ").Append(OneLine(finding.Title)).Append('\n');
@@ -58,10 +67,29 @@ public static class CleanupScript
                     }
                 }
 
+                if (host is not null)
+                {
+                    text.Append('\n').Append(GuardClose(host)).Append('\n');
+                }
+
                 return new MachineScript(m.Id, m.Name, m.Items.Count, m.Items.Sum(i => i.Commands.Count), text.ToString());
             })
             .ToList();
     }
+
+    /// <summary>The host name to compare with <c>hostname</c>: lower case, up to the first dot, on one line.</summary>
+    private static string? HostOf(string name)
+    {
+        var host = OneLine(name).Trim().Split('.')[0].ToLowerInvariant();
+        return host.Length == 0 ? null : host;
+    }
+
+    /// <summary>The line that opens the host check. A block, not an <c>exit</c>: pasted into a terminal, exit would close it.</summary>
+    internal static string GuardOpen(string host) =>
+        $"if [ \"$(hostname | cut -d. -f1 | tr '[:upper:]' '[:lower:]')\" = {AgentActions.ShellQuote(host)} ]; then";
+
+    internal static string GuardClose(string host) =>
+        $"else echo {AgentActions.ShellQuote($"This DevDash cleanup script is for {host}, not this machine. Nothing was run.")} >&2; fi";
 
     /// <summary>
     /// Comment text must stay on its line: a title is built from branch and folder names, and a line

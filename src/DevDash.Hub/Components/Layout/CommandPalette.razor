@@ -146,7 +146,7 @@
             _stale = false;
             var repos = await Catalog.GetAsync();
             var safe = SafetyView.Removable(SafetyRows.Get())
-                .Count(r => r.Safety.Verdict == SafetyVerdict.Safe && Actions.Availability(r.Machine, AgentActionKind.RemoveProject).Available);
+                .Count(r => SafetyView.InBulk(r) && Actions.Availability(r.Machine, AgentActionKind.RemoveProject).Available);
             _items = Palette.Items(repos, GitHub.Current.PullRequests, Snapshots.Machines, m => Refreshes.For(m).Available, safe, Updates.Updatable().Count,
                 (m, kind) => Actions.Availability(m, kind).Available, await Notes.GetAsync());
         }

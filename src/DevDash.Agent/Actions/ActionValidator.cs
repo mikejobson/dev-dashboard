@@ -207,7 +207,50 @@ public sealed class ActionValidator(GitRunner git, IOptionsMonitor<AgentOptions>
         }
 
         // Commits made on a detached HEAD belong to no branch, so removing the worktree could strand them.
-        return worktree.Branch is null ? "The worktree has a detached HEAD; remove it by hand after checking its commits." : null;
+        if (worktree.Branch is null)
+        {
+            return "The worktree has a detached HEAD; remove it by hand after checking its commits.";
+        }
+
+        return await WorktreeContentRefusalAsync(worktree.Path, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <c>git worktree remove</c> refuses uncommitted and untracked files but deletes ignored ones without a
+    /// word, and does not see edits to files marked skip-worktree or assume-unchanged. So the agent looks
+    /// first, with the scan's own rules: only build output may be left. Anything else is a removal for the
+    /// Safety page, which moves nothing until each ignored file has been ticked.
+    /// </summary>
+    private async Task<string?> WorktreeContentRefusalAsync(string worktree, CancellationToken ct)
+    {
+        var status = await git.RunAsync(worktree, Scanning.RepoScanner.StatusArgs, Timeout, ct).ConfigureAwait(false);
+        if (!status.Ok)
+        {
+            return $"could not read the state of {worktree}, so there is no telling what removing it would delete.";
+        }
+
+        var parsed = StatusParser.Parse(status.StdOut);
+        if (parsed.Staged + parsed.Unstaged + parsed.Conflicted + parsed.Untracked > 0)
+        {
+            return $"{worktree} has uncommitted or untracked files.";
+        }
+
+        var ignored = Scanning.SafetyCollector.IgnoredWorthKeeping(worktree, parsed.Ignored);
+        if (ignored.Count > 0)
+        {
+            return $"{worktree} has ignored files that git worktree remove would delete for good: {string.Join(", ", ignored.Take(5))}{(ignored.Count > 5 ? $" and {ignored.Count - 5} more" : "")}. Remove it from the Safety page instead, which asks about each one.";
+        }
+
+        var index = await git.RunAsync(worktree, ["ls-files", "-v", "-s", "-z"], Timeout, ct).ConfigureAwait(false);
+        if (!index.Ok)
+        {
+            return $"could not read the index of {worktree}.";
+        }
+
+        var unwatched = Scanning.SafetyCollector.ParseIndex(index.StdOut).Unwatched.Where(f => File.Exists(Path.Combine(worktree, f))).ToList();
+        return unwatched.Count > 0
+            ? $"{worktree} has tracked files marked skip-worktree or assume-unchanged, whose edits git does not show: {string.Join(", ", unwatched.Take(5))}."
+            : null;
     }
 
     /// <summary>

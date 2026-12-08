@@ -694,7 +694,7 @@ public static partial class AgentActions
     public static string Safeguard(AgentAction action) => action.Kind switch
     {
         AgentActionKind.DeleteBranches => "Uses -d, never -D: git refuses any branch that is not fully merged or is checked out.",
-        AgentActionKind.RemoveWorktree => "No --force: git refuses if the worktree has uncommitted or untracked files. The branch itself is kept.",
+        AgentActionKind.RemoveWorktree => "No --force: git refuses if the worktree has uncommitted or untracked files. Git would delete ignored files without asking, so the agent first refuses a worktree with any that are not build output. The branch itself is kept.",
         AgentActionKind.PruneWorktrees => "Only removes git's record of worktrees whose folder no longer exists.",
         AgentActionKind.Fetch => "Only updates remote-tracking refs. Branches and working trees are untouched.",
         AgentActionKind.Push => "Never forced. The agent fetches first and refuses if the branch is behind the remote.",

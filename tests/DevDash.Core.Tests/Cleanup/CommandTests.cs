@@ -265,18 +265,25 @@ public class DestructiveFixCommandTests
                 new WorktreeInfo { Path = "/tmp/gone", Detached = true, Prunable = true },
             ],
         });
-        var dirty = Repo("widget-dirty", git with { Branch = "dirty", IsLinkedWorktree = true, CommonDir = "/dev/widget/.git", Untracked = 1 });
+        var facts = new SafetyFacts { BranchesChecked = true, HeadOnRemote = true };
+        var dirty = Repo("widget-dirty", git with { Branch = "dirty", IsLinkedWorktree = true, CommonDir = "/dev/widget/.git", Untracked = 1, Safety = facts });
+        var clean = Repo("widget-done", git with { Branch = "done", IsLinkedWorktree = true, CommonDir = "/dev/widget/.git", Safety = facts });
 
-        var findings = new StaleWorktreeRule().Evaluate(Context(Machine("mac", Repo("widget", git), dirty))).ToList();
+        var findings = new StaleWorktreeRule().Evaluate(Context(Machine("mac", Repo("widget", git), dirty, clean))).ToList();
 
         var done = findings.Single(f => f.Title == "Worktree for merged branch done");
         Assert.Equal(
-            ["git -C '/dev/widget-done' status --short --branch", "git -C '/dev/widget-done' log --oneline -5"],
+            [
+                "git -C '/dev/widget-done' status --short --branch --untracked-files=all",
+                "git -C '/dev/widget-done' status --short --ignored --untracked-files=all",
+                "git -C '/dev/widget-done' log --oneline -5",
+            ],
             Inspects(done));
         Assert.Equal("git -C '/dev/widget' worktree remove '/dev/widget-done'", Fix(done).Command);
         Assert.Equal(AgentAction.RemoveWorktree("/dev/widget", "/dev/widget-done"), Fix(done).Action);
 
-        Assert.Null(Fix(findings.Single(f => f.Title == "Worktree for merged branch dirty")).Action);
+        // Untracked files: no remove command at all, not even one to copy.
+        Assert.Empty(Fixes(findings.Single(f => f.Title == "Worktree for merged branch dirty")));
 
         var prunable = findings.Single(f => f.Title == "Prunable worktree: /tmp/gone");
         Assert.Equal(["git -C '/dev/widget' worktree prune --dry-run --verbose"], Inspects(prunable));

@@ -67,11 +67,7 @@ public sealed class SafetyCollector(GitRunner git, IOptionsMonitor<AgentOptions>
 
         var (branches, headOnRemote) = await OnRemoteAsync(Run, request).ConfigureAwait(false);
         var tags = await TagsAsync(path, Run, request, ct).ConfigureAwait(false);
-        var walkBudget = MaxUntrackedWalk;
-        var ignored = request.Status.Ignored
-            .Where(p => !IsBuildOutput(path, p) && !(p.EndsWith('/') && HoldsOnlyBuildOutput(Path.Combine(path, p), ref walkBudget, path)))
-            .Order(StringComparer.Ordinal)
-            .ToList();
+        var ignored = IgnoredWorthKeeping(path, request.Status.Ignored);
         var secrets = SecretNames(path, request.Status);
         var index = await IndexAsync(path, request.GitDir ?? request.CommonDir, Run).ConfigureAwait(false);
         var unwatched = index?.Unwatched.Where(p => File.Exists(Path.Combine(path, p))).ToList();
@@ -376,6 +372,19 @@ public sealed class SafetyCollector(GitRunner git, IOptionsMonitor<AgentOptions>
         {
             gate.Release();
         }
+    }
+
+    /// <summary>
+    /// The ignored paths that deleting the folder would lose for good: everything git reports as ignored
+    /// except build output and caches, and folders that hold nothing else. Sorted.
+    /// </summary>
+    internal static List<string> IgnoredWorthKeeping(string path, IEnumerable<string> ignored)
+    {
+        var walkBudget = MaxUntrackedWalk;
+        return ignored
+            .Where(p => !IsBuildOutput(path, p) && !(p.EndsWith('/') && HoldsOnlyBuildOutput(Path.Combine(path, p), ref walkBudget, path)))
+            .Order(StringComparer.Ordinal)
+            .ToList();
     }
 
     /// <summary>

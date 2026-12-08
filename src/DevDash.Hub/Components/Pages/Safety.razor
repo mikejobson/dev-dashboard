@@ -101,7 +101,7 @@ else
         <span class="safety-actions">
             @if (_bulk.Count > 0)
             {
-                <button type="button" class="danger" title="Move every project that is plainly safe to the trash on its machine. You see the list and confirm first." @onclick="() => AskAsync(_bulk)">Remove @Fmt.Count(_bulk.Count, "safe project")</button>
+                <button type="button" class="danger" title="Move every project that is plainly safe to the trash on its machine. Linked worktrees are left out: git deletes those rather than moving them, so each has its own button. You see the list and confirm first." @onclick="() => AskAsync(_bulk)">Remove @Fmt.Count(_bulk.Count, "safe project")</button>
             }
             else if (_removable.Count > 0)
             {
@@ -387,7 +387,7 @@ else
         _removable = SafetyView.Removable(_rows);
         _unclear = SafetyView.Unclear(_rows);
         _bulk = _removable
-            .Where(r => r.Safety.Verdict == SafetyVerdict.Safe && Actions.For(r.Machine, AgentActionKind.RemoveProject).Available && !StatusOf(r).InFlight)
+            .Where(r => SafetyView.InBulk(r) && Actions.For(r.Machine, AgentActionKind.RemoveProject).Available && !StatusOf(r).InFlight)
             .ToList();
     }
 
@@ -404,8 +404,8 @@ else
 
     /// <summary>Why the bulk button has nothing to offer: the first reason a machine gives, or that every row has caveats.</summary>
     private string BulkWhyNot =>
-        _removable.Where(r => r.Safety.Verdict == SafetyVerdict.Safe).Select(r => Actions.For(r.Machine, AgentActionKind.RemoveProject).WhyNot).FirstOrDefault(w => w is not null)
-        ?? "Every project here has ignored files to look at first. Remove those one at a time.";
+        _removable.Where(SafetyView.InBulk).Select(r => Actions.For(r.Machine, AgentActionKind.RemoveProject).WhyNot).FirstOrDefault(w => w is not null)
+        ?? "Every project here has ignored files to look at first, or is a linked worktree. Remove those one at a time.";
 
     private static string RemoveTitle(SafetyRow row) => row.Safety.IsLinkedWorktree
         ? $"Remove this worktree with git worktree remove on {row.Machine.Machine.Hostname}. You confirm first."

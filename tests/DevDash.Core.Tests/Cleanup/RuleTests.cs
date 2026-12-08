@@ -94,8 +94,21 @@ public class StaleWorktreeRuleTests
         Assert.Contains("non-existent location", finding.Explanation);
     }
 
+    /// <summary>A linked worktree of /dev/widget as the agent scans it: clean, with the safety facts.</summary>
+    private static DevEntry Linked(string name, GitState main, string branch, Func<GitState, GitState>? with = null)
+    {
+        var git = main with
+        {
+            Branch = branch,
+            IsLinkedWorktree = true,
+            CommonDir = "/dev/widget/.git",
+            Safety = new SafetyFacts { BranchesChecked = true, HeadOnRemote = true },
+        };
+        return Repo(name, with is null ? git : with(git));
+    }
+
     [Fact]
-    public void Merged_gone_and_idle_worktrees_suggest_remove_and_fresh_ones_are_left_alone()
+    public void Merged_gone_and_idle_worktrees_are_reported_and_fresh_ones_are_left_alone()
     {
         var git = WithWorktrees(
             new WorktreeInfo { Path = "/wt/done", Branch = "done" },
@@ -107,24 +120,60 @@ public class StaleWorktreeRuleTests
         var findings = _rule.Evaluate(Context(Machine("mac", Repo("widget", git)))).ToList();
 
         Assert.Equal(3, findings.Count);
-        Assert.Contains(findings, f => f.Title == "Worktree for merged branch done" && Fix(f).Command == "git -C '/dev/widget' worktree remove '/wt/done'");
+        Assert.Contains(findings, f => f.Title == "Worktree for merged branch done");
         Assert.Contains(findings, f => f.Title == "Worktree for deleted branch deleted");
         Assert.Contains(findings, f => f.Title == "Idle worktree: /wt/old" && f.Explanation.Contains("90 days"));
+
+        // None of their folders was scanned, so nothing says what removing them would delete.
+        Assert.All(findings, f => Assert.Empty(Fixes(f)));
+        Assert.All(findings, f => Assert.Contains("has not scanned its folder", f.Explanation));
+    }
+
+    [Fact]
+    public void Only_a_worktree_whose_own_folder_is_plainly_safe_gets_a_remove_command()
+    {
+        var git = WithWorktrees(
+            new WorktreeInfo { Path = "/dev/widget-done", Branch = "done" },
+            new WorktreeInfo { Path = "/dev/widget-env", Branch = "done" },
+            new WorktreeInfo { Path = "/dev/widget-skip", Branch = "done" },
+            new WorktreeInfo { Path = "/dev/widget-old-agent", Branch = "done" });
+        var context = Context(Machine("mac",
+            Repo("widget", git),
+            Linked("widget-done", git, "done"),
+            Linked("widget-env", git, "done", g => g with { Safety = g.Safety! with { IgnoredFiles = [".env", "dev.db"], IgnoredFileCount = 2 } }),
+            Linked("widget-skip", git, "done", g => g with { Safety = g.Safety! with { UnwatchedFilesChecked = true, UnwatchedFiles = ["config.json"], UnwatchedFileCount = 1 } }),
+            Linked("widget-old-agent", git, "done", g => g with { Safety = null })));
+
+        var findings = _rule.Evaluate(context).ToDictionary(f => f.Commands.First().Command);
+
+        var done = findings["git -C '/dev/widget-done' status --short --branch --untracked-files=all"];
+        Assert.Equal("git -C '/dev/widget' worktree remove '/dev/widget-done'", Fix(done).Command);
+        Assert.Equal(AgentAction.RemoveWorktree("/dev/widget", "/dev/widget-done"), Fix(done).Action);
+
+        // git worktree remove would delete .env and dev.db without asking: the Safety page asks about each.
+        var env = findings["git -C '/dev/widget-env' status --short --branch --untracked-files=all"];
+        Assert.Empty(Fixes(env));
+        Assert.Contains("Safety page", env.Explanation);
+        Assert.Contains(".env", env.Explanation);
+        Assert.Contains("git -C '/dev/widget-env' status --short --ignored --untracked-files=all", Inspects(env));
+
+        Assert.Empty(Fixes(findings["git -C '/dev/widget-skip' status --short --branch --untracked-files=all"]));
+        Assert.Empty(Fixes(findings["git -C '/dev/widget-old-agent' status --short --branch --untracked-files=all"]));
     }
 
     [Fact]
     public void A_worktree_T3_Code_made_is_reported_but_left_to_T3_to_remove()
     {
         var git = WithWorktrees(
-            new WorktreeInfo { Path = "/home/me/.t3/worktrees/widget/t3-1a2b", Branch = "done", T3Owned = true },
-            new WorktreeInfo { Path = "/wt/done", Branch = "done" });
+            new WorktreeInfo { Path = "/dev/t3wt", Branch = "done", T3Owned = true },
+            new WorktreeInfo { Path = "/dev/widget-done", Branch = "done" });
 
-        var findings = _rule.Evaluate(Context(Machine("mac", Repo("widget", git)))).ToList();
+        var findings = _rule.Evaluate(Context(Machine("mac", Repo("widget", git), Linked("t3wt", git, "done"), Linked("widget-done", git, "done")))).ToList();
 
-        var t3 = Assert.Single(findings, f => f.Title.Contains("merged", StringComparison.Ordinal) && f.Commands.Any(c => c.Command.Contains(".t3", StringComparison.Ordinal)));
+        var t3 = Assert.Single(findings, f => f.Title.Contains("merged", StringComparison.Ordinal) && f.Commands.Any(c => c.Command.Contains("t3wt", StringComparison.Ordinal)));
         Assert.Null(Fix(t3).Action); // no Run button: the agent refuses it too
         Assert.Contains("archive the thread in T3 Code", t3.Explanation);
-        var mine = Assert.Single(findings, f => f.Commands.Any(c => c.Command.Contains("/wt/done", StringComparison.Ordinal)));
+        var mine = Assert.Single(findings, f => f.Commands.Any(c => c.Command.Contains("/dev/widget-done", StringComparison.Ordinal)));
         Assert.NotNull(Fix(mine).Action);
     }
 

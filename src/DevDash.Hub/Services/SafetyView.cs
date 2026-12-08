@@ -64,6 +64,13 @@ public static class SafetyView
         .ThenBy(r => r.Entry.Path, StringComparer.Ordinal)
         .ToList();
 
+    /// <summary>
+    /// What "Remove N safe projects" may take: plainly safe, and not a linked worktree. Bulk removal moves
+    /// each folder to the trash; a linked worktree is removed with <c>git worktree remove</c>, which deletes
+    /// its folder, so each one is removed with its own button and its own dialog that says so.
+    /// </summary>
+    public static bool InBulk(SafetyRow row) => row.Safety is { Verdict: SafetyVerdict.Safe, IsLinkedWorktree: false };
+
     public static List<SafetyRow> Unclear(IEnumerable<SafetyRow> rows) => rows
         .Where(r => r.Safety.Verdict == SafetyVerdict.Unclear)
         .OrderBy(r => r.RepoName, StringComparer.OrdinalIgnoreCase)

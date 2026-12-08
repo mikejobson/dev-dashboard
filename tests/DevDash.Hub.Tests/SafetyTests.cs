@@ -50,6 +50,24 @@ public class SafetyTests
         Entries = entries,
     };
 
+    [Fact]
+    public void Remove_safe_projects_leaves_out_linked_worktrees_which_git_deletes_rather_than_trashes()
+    {
+        var main = Repo("w", Git("/dev/w", "acme/w", g => g with
+        {
+            Worktrees = [new WorktreeInfo { Path = "/dev/w", Branch = "main" }, new WorktreeInfo { Path = "/dev/w-done", Branch = "done" }],
+        }), 40);
+        var linked = Repo("w-done", Git("/dev/w-done", "acme/w", g => g with { Branch = "done", IsLinkedWorktree = true, CommonDir = "/dev/w/.git", MainWorktreePath = "/dev/w" }), 40);
+        var plain = Repo("plain", Git("/dev/plain", "acme/plain"), 40);
+        var machine = new MachineView(Snapshot("laptop", main, linked, plain), Now, Now);
+
+        var rows = RepoSafety.AssessAll(machine.Snapshot, Now).Select(a => new SafetyRow(machine, a)).ToList();
+        var safe = rows.Where(r => r.Safety.Verdict == SafetyVerdict.Safe).ToList();
+
+        Assert.Contains(safe, r => r.Safety.IsLinkedWorktree); // the worktree is safe to remove on its own button
+        Assert.Equal(["/dev/plain"], safe.Where(SafetyView.InBulk).Select(r => r.Entry.Path));
+    }
+
     /// <summary>
     /// Two machines. laptop: a clean clone, one with ignored files, one with old unpushed commits, and a
     /// repo with no remote that has a merged linked worktree. desktop: one with fresh uncommitted changes.

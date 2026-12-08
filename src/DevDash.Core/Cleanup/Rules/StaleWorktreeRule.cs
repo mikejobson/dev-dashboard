@@ -1,4 +1,5 @@
 using DevDash.Contracts;
+using DevDash.Core.Safety;
 using static DevDash.Core.Cleanup.RuleHelpers;
 
 namespace DevDash.Core.Cleanup.Rules;
@@ -63,14 +64,26 @@ public sealed class StaleWorktreeRule : ICleanupRule
                 var t3 = wt.T3Owned == true;
                 var t3Note = t3 ? " T3 Code made this worktree for a thread: archive the thread in T3 Code and it goes with it." : "";
 
-                // Look inside the worktree first. Removal is offered to the agent only for a worktree on a
-                // branch (the commits stay on the branch) that the scan did not see as dirty; git checks again.
+                // Look inside the worktree first. Removal is offered (to copy, and to the agent) only when the
+                // safety check calls the worktree's own folder plainly safe: git worktree remove refuses
+                // uncommitted and untracked files, but deletes ignored ones (.env, a local database) for good.
+                // A worktree with ignored files to keep is removed from the Safety page, which asks about each.
+                var safety = entry is null ? null : RepoSafety.Assess(entry, now, includeRepository: false);
+                var removable = safety is { Verdict: SafetyVerdict.Safe } && wt.Branch is not null;
+                var why = removable ? ""
+                    : entry is null ? " The agent has not scanned its folder, so DevDash does not suggest removing it."
+                    : safety!.Verdict == SafetyVerdict.SafeWithCaveats
+                        ? $" It has ignored files that git worktree remove would delete for good ({string.Join(", ", safety.Caveats.SelectMany(c => c.Names).Take(3))}): remove it from the Safety page, which asks about each."
+                    : wt.Branch is null ? ""
+                    : $" It is not safe to remove as it is: {string.Join("; ", safety.Reasons.Take(2).Select(r => r.Text))}.";
                 FindingCommand[] remove =
                 [
-                    Inspect("Uncommitted work in the worktree", GitCmd(wt.Path, "status --short --branch")),
+                    Inspect("Uncommitted work in the worktree", GitCmd(wt.Path, "status --short --branch --untracked-files=all")),
+                    Inspect("Ignored files git worktree remove would delete", GitCmd(wt.Path, "status --short --ignored --untracked-files=all")),
                     Inspect("Its recent commits", GitCmd(wt.Path, "log --oneline -5")),
-                    Fix("Remove the worktree", GitCmd(mainPath, $"worktree remove {Quote(wt.Path)}"),
-                        wt.Branch is not null && !dirty && !t3 ? AgentAction.RemoveWorktree(mainPath, wt.Path) : null),
+                    .. removable
+                        ? [Fix("Remove the worktree", GitCmd(mainPath, $"worktree remove {Quote(wt.Path)}"), t3 ? null : AgentAction.RemoveWorktree(mainPath, wt.Path))]
+                        : Array.Empty<FindingCommand>(),
                 ];
 
                 if (state.Kind == WorktreeStaleKind.Merged)
@@ -80,14 +93,14 @@ public sealed class StaleWorktreeRule : ICleanupRule
                     yield return this.ForClone(repo, dirty ? FindingSeverity.Low : FindingSeverity.Medium,
                         $"Worktree for merged branch {branch!.Name}",
                         $"{wt.Path} has {branch.Name} checked out, which has nothing that is not already in {git.DefaultBranch}."
-                        + (dirty ? " It has uncommitted changes, so look before removing it." : "") + t3Note,
+                        + (dirty ? " It has uncommitted changes, so look before removing it." : "") + why + t3Note,
                         remove, "merged", wt.Path).ActiveAt(Latest(branch.LastCommitDate, entry?.LastModified));
                 }
                 else if (state.Kind == WorktreeStaleKind.UpstreamGone)
                 {
                     yield return this.ForClone(repo, FindingSeverity.Medium,
                         $"Worktree for deleted branch {branch!.Name}",
-                        $"{wt.Path} has {branch.Name} checked out, and its upstream branch has been deleted on the remote.{t3Note}",
+                        $"{wt.Path} has {branch.Name} checked out, and its upstream branch has been deleted on the remote.{why}{t3Note}",
                         remove, "gone", wt.Path).ActiveAt(Latest(branch.LastCommitDate, entry?.LastModified));
                 }
                 else if (state.LastActivity is { } last)
@@ -96,7 +109,7 @@ public sealed class StaleWorktreeRule : ICleanupRule
                         $"Idle worktree: {wt.Path}",
                         $"No activity for {DaysSince(now, last)} days"
                         + (wt.Branch is null ? " (detached HEAD)." : $" on {wt.Branch}.")
-                        + " Remove it if the work is finished; git refuses if it has uncommitted changes." + t3Note,
+                        + (removable ? " Remove it if the work is finished." : "") + why + t3Note,
                         remove, "idle", wt.Path).ActiveAt(last);
                 }
             }

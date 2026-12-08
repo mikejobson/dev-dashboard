@@ -100,7 +100,7 @@ else
             {
                 <ActionButton Machine="target.Machine" Action="AgentAction.OpenInT3(target.Target.Entry.Path)"
                               Label="@(_t3Open.Count == 1 ? "Open in T3" : $"Open in T3 · {target.Machine.Machine.Hostname}{(_t3Open.Count(t => t.Machine.MachineId == target.Machine.MachineId) > 1 ? " · " + target.Target.DisplayName : "")}")"
-                              Ask="@($"Open {target.Target.DisplayName} in T3 Code on {target.Machine.Machine.Hostname}?")" Confirm="Open" Class="run"
+                              Direct="true" Class="run"
                               What="@($"Open {target.Target.Entry.Path} in the T3 Code app on {target.Machine.Machine.Hostname}")" />
             }
         </div>
@@ -141,7 +141,8 @@ else
 
     @if (_row.Issues.Count > 0)
     {
-        <h2>Open issues <span class="muted small">@_row.Issues.Count</span></h2>
+        @* GitHub's issues assigned to me or mentioning me, not every open issue: the Issues page has those. *@
+        <h2>My issues <span class="muted small">@_row.Issues.Count · assigned to you or mentioning you · <a href="issues">every open issue →</a></span></h2>
         <div class="table-wrap">
             <table class="stack">
                 <tbody>

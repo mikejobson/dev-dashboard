@@ -55,8 +55,8 @@
         <div class="label">with commits on no remote</div>
         @OfflineShare(_onlyCopyOffline)
     </a>
-    <a class="tile @(_reviews.Count > 0 ? "warn" : "")" href="github">
-        <div class="value">@_reviews.Count</div>
+    <a class="tile @(_reviewCount > 0 ? "warn" : "")" href="github">
+        <div class="value">@_reviewCount</div>
         <div class="label">PRs waiting for my review</div>
     </a>
     <a class="tile @(_failing.Count > 0 ? "danger" : "")" href="cleanup?q=CI%20failing">
@@ -278,8 +278,8 @@
                 <dl class="kv">
                     <dt>Signed in as</dt><dd>@gh.ViewerLogin</dd>
                     <dt>Orgs</dt><dd>@gh.Organizations.Count</dd>
-                    <dt>Open PRs</dt><dd>@gh.PullRequests.Count(p => p.Authored) mine, @_reviews.Count to review</dd>
-                    <dt>Issues</dt><dd>@gh.Issues.Count</dd>
+                    <dt>Open PRs</dt><dd>@gh.PullRequests.Count(p => p.Authored) mine, @_reviewCount to review</dd>
+                    <dt>My issues</dt><dd>@gh.Issues.Count <span class="muted small">assigned to me or mentioning me</span></dd>
                     <dt>Repos pushed recently</dt><dd>@gh.RecentRepos.Count (@_notCloned not cloned anywhere)</dd>
                     <dt>Last poll</dt><dd>@Fmt.Ago(gh.FetchedAt, Now)</dd>
                 </dl>
@@ -344,6 +344,9 @@
     private IReadOnlyList<MachineView> _machines = [];
     private IReadOnlyList<RepoRow> _repos = [];
     private List<PullRequestInfo> _reviews = [];
+
+    /// <summary>Review requests as the nav badge and the GitHub page count them: without bot drafts idle for weeks (NavCounts).</summary>
+    private int _reviewCount;
     private List<PullRequestInfo> _failing = [];
     private List<PullRequestInfo> _reviewsShown = [];
     private int _reviewsMore;
@@ -411,6 +414,7 @@
 
         var gh = GitHub.Current;
         _reviews = gh.PullRequests.Where(p => p.ReviewRequested).ToList();
+        _reviewCount = Counts.GitHub();
         // Ready PRs before drafts, then the most recently updated.
         _failing = gh.PullRequests.Where(p => p.Authored && p.Ci == CiState.Failure)
             .OrderBy(p => p.IsDraft).ThenByDescending(p => p.UpdatedAt).ToList();

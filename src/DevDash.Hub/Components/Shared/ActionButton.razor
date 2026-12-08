@@ -66,6 +66,12 @@
 
     [Parameter] public string Class { get; set; } = "run";
 
+    /// <summary>
+    /// Queue it on the click, without the dialog. Only for an action that changes nothing on disk and only opens a
+    /// window (Open in T3), the same rule as the command palette and the Refresh buttons (PLAN.md §30).
+    /// </summary>
+    [Parameter] public bool Direct { get; set; }
+
     /// <summary>Extra lines for the dialog.</summary>
     [Parameter] public RenderFragment? ChildContent { get; set; }
 
@@ -84,7 +90,7 @@
 
     private string Heading => Ask ?? $"{Label}?";
 
-    private string Title => Availability.WhyNot ?? BlockedBy ?? $"{What ?? AgentActions.Summary(Action)}. You confirm first.";
+    private string Title => Availability.WhyNot ?? BlockedBy ?? $"{What ?? AgentActions.Summary(Action)}.{(Direct ? "" : " You confirm first.")}";
 
     /// <summary>What the agent said when it failed or the action expired; opens beside the chip.</summary>
     private static string? FailureOutput(AgentActionEntity row) =>
@@ -105,10 +111,29 @@
         }
 
         _whyNot = null;
-
         _login = await Board.LoginAsync();
         _error = null;
-        _asking = true;
+        if (!Direct)
+        {
+            _asking = true;
+            return;
+        }
+
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            // Said beside the button, as a blocked one is: there is no dialog to put it in.
+            _whyNot = await Board.QueueAsync(Machine.MachineId, Action) is { } error ? "Could not ask: " + error : null;
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private void Cancel()

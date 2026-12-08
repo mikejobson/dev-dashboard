@@ -1,4 +1,5 @@
-# Actions are pinned to commit SHAs (a moved tag cannot change what CI runs); this keeps the pins current.
+# Actions are pinned to commit SHAs (a moved tag cannot change what CI runs) and the Dockerfile's base
+# images to digests; this keeps the pins current.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -14,4 +15,14 @@ updates:
       interval: weekly
     groups:
       nuget:
+        patterns: ["*"]
+  # The hub image's .NET SDK and ASP.NET runtime base images (Dockerfile). docker-compose.yml is left
+  # out on purpose: it follows tailscale/tailscale:stable, so `docker compose pull` gets Tailscale's
+  # fixes without waiting for a DevDash release.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      docker:
         patterns: ["*"]

@@ -9,6 +9,12 @@ The agent and the hub share one version number. Agents update themselves (see
 
 ## Unreleased
 
+## 0.9.0 (2026-12-09)
+
+Safer actions on the agent, scans that are timed and cheaper, a tidier hub, and the Local page as a
+view across machines. Update the hub first, then the agents. On each Mac installed before 0.9.0, run
+`devdash-agent install` once after it updates, so its service stops running at background priority.
+
 Agent action safety (agent and hub):
 - Local git commands that change a repository (a fast-forward, removing a worktree, deleting branches,
   pruning worktrees, dropping a stash) get their own timeout, `Agent:Actions:WriteTimeoutSeconds`

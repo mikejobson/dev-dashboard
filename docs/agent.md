@@ -118,7 +118,10 @@ also runs `git ls-remote --tags`, which lists the remote's tags and writes nothi
 `--no-fetch` or `"Agent": { "AutoFetch": { "Enabled": false } }`; a machine with it off never talks to a remote, Refresh included. Credential prompts are disabled and every git call
 has a timeout. Once git (or a toolchain command) has exited, its output is read for 5 seconds more at
 most: a program it started that lives on, such as a credential helper daemon or an ssh connection kept
-open, cannot hold up the scan. The agent logs it when that happens.
+open, cannot hold up the scan. The agent logs it when that happens. A fetch that fails (offline just after the machine wakes, a token that has expired, a
+remote that has gone) is tried again 10 minutes later, then after 20, 40 and so on, never less often
+than every 4 hours, and the Machines page says which repositories' fetches are failing and why (from
+0.9.0; before, a failed fetch waited the full 4 hours, and its time was shown as the last fetch).
 
 It never opens a file in your working trees apart from the README and manifests it describes a repo
 from, and the small files that pin a tool version (`global.json`, `.nvmrc`, `.node-version`,
@@ -152,6 +155,31 @@ Separately, an installed agent keeps one request open to the hub, waiting to hea
 **Update** for it on the Machines page or **Refresh** for one of its folders. That is the default update
 mode (`notify`); `--updates off` stops it (unless agent actions are on, which also need it). An update
 never touches a repository: see [Updating the agent](#updating-the-agent).
+
+## How long scans take
+
+Each full scan reports what it cost (from 0.9.0): how long it took, the slowest entries, the commands
+that took the most time across the scan (`git status`, `t3 thread list`, `tree walk`…), how many git
+calls timed out, and the last time a full scan failed outright. The Machines page shows it under
+**Agent health** (see [Agent health](machines.md#agent-health)), and `list_machines` gives Claude the
+same. To see it on the command line, `devdash-agent scan --dry-run` prints it as `health` at the end of
+the snapshot; with `DEVDASH_Logging__LogLevel__Default=Debug` it also logs every command's total.
+
+What to expect:
+
+- Most of a scan is `git status` in each working tree, and T3 Code's `thread list` for each repository
+  that has a T3 project. A repository with many files, or one with many worktrees, costs the most.
+- On macOS the installed agent runs as a background process (launchd's `ProcessType` `Background`),
+  so it gives way to whatever you are doing. On a busy machine its scans take several times longer
+  than the same `scan --dry-run` in a terminal: that is the price of not slowing you down.
+- When git times out while four entries are scanned at once (`Agent:MaxParallelism`, 4), the entry is
+  scanned once more on its own before it is shown stale; Agent health counts these.
+- A repository T3 Code says is in no project is asked about again only once an hour
+  (`Agent:T3:NoProjectRecheckMinutes`, 60); a refresh of that repository always asks.
+- The first scan after the agent starts does more work than the ones after it: commit graphs, the
+  heatmap and the squash-merge checks are worked out once and then kept until the branches move.
+
+`Agent:GitTimeoutSeconds` (30) is the time limit for each git call.
 
 ## Updating the agent
 

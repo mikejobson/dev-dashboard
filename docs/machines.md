@@ -137,3 +137,28 @@ How it lists them: `lsof` and `ps` on macOS, `/proc` on Linux, one PowerShell ca
 `netstat`, which gives no command lines, so nothing is stoppable). The list is as fresh as the last
 push. Settings under `Agent:DevServers`: `Enabled` (`true`; `--no-dev-servers` sets it to `false`),
 `MaxServers` (50), `StopWaitSeconds` (5), `Ignore` (more program names never to list).
+
+## Agent health
+
+The Machines page has an **Agent health** section (agents 0.9.0 or newer): for each machine, what its
+last full scan cost and what went wrong in it. A machine with something to look at is shown open.
+
+- **Last full scan**: when, how long it took, how many git calls it made and how many timed out, and
+  how many entries were scanned again on their own after git timed out (see
+  [How long scans take](agent.md#how-long-scans-take)).
+- **Last scan error**: the last time a full scan failed outright, and why. While it is newer than the
+  last scan that worked, the machine is marked "last scan failed": the agent sends its last snapshot
+  again with the error, so you see that it is failing rather than a dashboard that just stops changing.
+- **Slowest entries** and **Most time spent on**: the five slowest top-level entries, and the five
+  commands or steps that took the most time added up over the scan (entries are scanned side by side,
+  so these add up to more than the scan took).
+- **Stale or unreadable**: entries the last scan could not read, with git's reason. A stale one is
+  shown as it was last read and is never called safe to remove; an unreadable one was never read.
+- **Fetches failing**: repositories whose automatic fetch is failing, one row per repository (its
+  worktrees share it), with the kind of problem (sign-in failed, remote not found, could not reach the
+  remote, timed out), git's message, when a fetch last worked and when the agent tries again. Ahead
+  and behind counts, gone branches and "on a remote" for those repositories are as of the last fetch
+  that worked.
+
+An older agent sends none of this: its stale entries are still listed, with a note to update it. The
+agent keeps fetch state in memory, so after it restarts a repository's failures are counted afresh.

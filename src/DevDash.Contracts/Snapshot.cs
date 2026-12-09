@@ -46,6 +46,72 @@ public sealed record MachineSnapshot
     public long ScanDurationMs { get; init; }
     public IReadOnlyList<string> Roots { get; init; } = [];
     public IReadOnlyList<DevEntry> Entries { get; init; } = [];
+
+    /// <summary>
+    /// What the last full scan cost and what went wrong in it: the slowest entries, the commands that took the
+    /// most time, the last scan error. A handful of rows, never a log. Null from agents before 0.9.0.
+    /// </summary>
+    public ScanHealth? Health { get; init; }
+}
+
+/// <summary>A compact account of one full scan (§29). Every list is capped at <see cref="MaxRows"/>.</summary>
+public sealed record ScanHealth
+{
+    /// <summary>Most rows in each list.</summary>
+    public const int MaxRows = 5;
+
+    /// <summary>When the full scan this describes started. Rescans of single entries in between do not change it.</summary>
+    public DateTimeOffset ScannedAt { get; init; }
+
+    /// <summary>How long it took, end to end.</summary>
+    public long DurationMs { get; init; }
+
+    /// <summary>How many entries were scanned side by side (<c>Agent:MaxParallelism</c>).</summary>
+    public int Parallelism { get; init; }
+
+    /// <summary>How many git processes the scan started, and how many of them timed out.</summary>
+    public int GitCalls { get; init; }
+
+    public int GitTimeouts { get; init; }
+
+    /// <summary>Entries that timed out in the parallel pass and were scanned again on their own afterwards.</summary>
+    public int Retried { get; init; }
+
+    /// <summary>The top-level entries that took longest, slowest first.</summary>
+    public IReadOnlyList<EntryCost> SlowestEntries { get; init; } = [];
+
+    /// <summary>The commands and steps that took the most time across the whole scan, added up, costliest first.</summary>
+    public IReadOnlyList<CommandCost> Commands { get; init; } = [];
+
+    /// <summary>The last time a full scan failed outright, and why. Kept after later scans succeed; compare with <see cref="ScannedAt"/>.</summary>
+    public string? LastError { get; init; }
+
+    public DateTimeOffset? LastErrorAt { get; init; }
+}
+
+/// <summary>One entry's share of a scan.</summary>
+public sealed record EntryCost
+{
+    public required string Path { get; init; }
+    public long Ms { get; init; }
+
+    /// <summary>Git processes started for it (with its worktrees, for a worktree folder).</summary>
+    public int GitCalls { get; init; }
+
+    public int GitTimeouts { get; init; }
+}
+
+/// <summary>
+/// One command or step, added up over a scan: <c>git status</c>, <c>git log</c>, <c>tree walk</c>, <c>t3 thread list</c>.
+/// Times are wall-clock per call, so with several entries scanned at once they add up to more than the scan took.
+/// </summary>
+public sealed record CommandCost
+{
+    public required string Name { get; init; }
+    public int Calls { get; init; }
+    public long TotalMs { get; init; }
+    public long MaxMs { get; init; }
+    public int TimedOut { get; init; }
 }
 
 public sealed record MachineInfo
@@ -413,6 +479,9 @@ public sealed record DevEntry
     /// </summary>
     public DateTimeOffset? StaleSince { get; init; }
 
+    /// <summary>How long this entry took to scan, in milliseconds (with its worktrees, for a worktree folder). Null from agents before 0.9.0.</summary>
+    public long? ScanMs { get; init; }
+
     /// <summary>
     /// The tool versions the folder's own files ask for (<c>global.json</c>, <c>.nvmrc</c>,
     /// <c>.python-version</c>…). Null when it pins nothing, and from agents before 0.6.0.
@@ -474,6 +543,12 @@ public sealed record GitState
     /// <summary>When remote-tracking refs were last updated (mtime of FETCH_HEAD).</summary>
     public DateTimeOffset? LastFetchAt { get; init; }
 
+    /// <summary>
+    /// How the agent's own fetches of this repository are going: the last one that worked, the last failure and why,
+    /// and when it tries again. Null when auto-fetch is off, for a repository with no remote, and from agents before 0.9.0.
+    /// </summary>
+    public FetchHealth? Fetch { get; init; }
+
     public IReadOnlyList<RemoteInfo> Remotes { get; init; } = [];
     public IReadOnlyList<BranchInfo> Branches { get; init; } = [];
     public IReadOnlyList<WorktreeInfo> Worktrees { get; init; } = [];
@@ -513,6 +588,39 @@ public sealed record GitState
 
     [JsonIgnore]
     public bool IsDirty => DirtyCount > 0;
+}
+
+/// <summary>The agent's fetches of one repository (shared by its worktrees). Kept in the agent's memory: a restart starts afresh.</summary>
+public sealed record FetchHealth
+{
+    /// <summary>When a fetch last worked: the agent's own, or FETCH_HEAD's time when that is newer (a fetch made by hand).</summary>
+    public DateTimeOffset? LastSuccessAt { get; init; }
+
+    /// <summary>When the agent last tried.</summary>
+    public DateTimeOffset? LastAttemptAt { get; init; }
+
+    /// <summary>Set while the latest attempt failed: git's message, with credentials taken out, cut short.</summary>
+    public string? LastError { get; init; }
+
+    /// <summary>What kind of failure: one of <see cref="FetchProblems"/>. Null while fetching works.</summary>
+    public string? Problem { get; init; }
+
+    /// <summary>Failures in a row.</summary>
+    public int Failures { get; init; }
+
+    /// <summary>The earliest the agent fetches again.</summary>
+    public DateTimeOffset? NextAttemptAt { get; init; }
+}
+
+/// <summary>The kinds of fetch failure <see cref="FetchHealth.Problem"/> names.</summary>
+public static class FetchProblems
+{
+    public const string Authentication = "authentication";
+    public const string RemoteGone = "remote-gone";
+    public const string Offline = "offline";
+    public const string TimedOut = "timed-out";
+    public const string Refused = "refused";
+    public const string Other = "other";
 }
 
 public sealed record CommitInfo

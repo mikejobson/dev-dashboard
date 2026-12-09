@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using DevDash.Contracts;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -93,13 +92,18 @@ public sealed class MachineScanner
     public async Task<MachineSnapshot> ScanAsync(ScanRequest request, CancellationToken ct)
     {
         var options = _options.CurrentValue;
-        var stopwatch = Stopwatch.StartNew();
+        var cost = ScanCost.Begin(_time);
+        var started = _time.GetTimestamp();
+        var scannedAt = _time.GetUtcNow();
         var roots = options.ResolveRoots();
         var machine = await MachineInfoProvider.GetAsync(options, ct).ConfigureAwait(false);
         if (_toolchains is not null)
         {
             // Collected for the first scan after the agent starts, then reused for hours: not a cost of every scan.
-            machine = machine with { Toolchains = await _toolchains.GetAsync(ct).ConfigureAwait(false) };
+            using (ScanCost.Start("toolchains"))
+            {
+                machine = machine with { Toolchains = await _toolchains.GetAsync(ct).ConfigureAwait(false) };
+            }
         }
 
         var targets = new List<(string Root, string Path)>();
@@ -115,11 +119,30 @@ public sealed class MachineScanner
         }
 
         var found = new DevEntry?[targets.Count];
+        var timedOut = new ConcurrentQueue<int>();
         await Parallel.ForEachAsync(
             Enumerable.Range(0, targets.Count),
             new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxParallelism), CancellationToken = ct },
-            async (i, token) => found[i] = await ScanEntrySafelyAsync(targets[i].Root, targets[i].Path, request, options.WorktreeContainerDepth, useLastGood: true, token).ConfigureAwait(false))
+            async (i, token) =>
+            {
+                (found[i], var slow) = await ScanTopLevelAsync(targets[i].Root, targets[i].Path, request, options.WorktreeContainerDepth, token).ConfigureAwait(false);
+                if (slow)
+                {
+                    timedOut.Enqueue(i);
+                }
+            })
             .ConfigureAwait(false);
+
+        // A git call that timed out while several entries were scanned at once is most often the machine being busy,
+        // not the repository: each such entry is scanned once more, on its own, before it is reported stale or unclear.
+        var retried = 0;
+        foreach (var i in timedOut.Order())
+        {
+            retried++;
+            _logger.LogInformation("Scanning {Path} again on its own: git timed out while {Count} entries were scanned at once", targets[i].Path, options.MaxParallelism);
+            (found[i], _) = await ScanTopLevelAsync(targets[i].Root, targets[i].Path, request with { ForcedFetch = null }, options.WorktreeContainerDepth, ct).ConfigureAwait(false);
+        }
+
         var entries = found.Where(e => e is not null).Select(e => e!).ToArray();
 
         if (request.Sizes != SizeMode.CachedOnly)
@@ -134,20 +157,81 @@ public sealed class MachineScanner
         IReadOnlyList<DevEntry> scanned = entries;
         if (_t3 is not null && await _t3.InfoAsync(ct).ConfigureAwait(false) is { } t3Info)
         {
-            scanned = await _t3.EnrichAsync(scanned, fullScan: true, ct).ConfigureAwait(false);
+            using (ScanCost.Start("t3 threads"))
+            {
+                scanned = await _t3.EnrichAsync(scanned, fullScan: true, ct).ConfigureAwait(false);
+            }
+
             machine = machine with { T3 = _t3.Current ?? t3Info, AcceptsT3 = options.Actions.Enabled && t3Info.Available, AcceptsStartT3Thread = options.T3.AllowStartFromHub };
         }
 
-        machine = await WithMachineFactsAsync(machine, scanned, ct).ConfigureAwait(false);
+        using (ScanCost.Start("dev servers"))
+        {
+            machine = await WithMachineFactsAsync(machine, scanned, ct).ConfigureAwait(false);
+        }
+
+        var duration = _time.GetElapsedTime(started);
+        var (lastError, lastErrorAt) = LastError;
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            foreach (var command in cost.Commands())
+            {
+                _logger.LogDebug("Scan cost: {Name} ×{Calls}, {Total} ms in all, slowest {Max} ms, {TimedOut} timed out", command.Name, command.Calls, command.TotalMs, command.MaxMs, command.TimedOut);
+            }
+        }
 
         return new MachineSnapshot
         {
             Machine = machine,
             ScannedAt = _time.GetUtcNow(),
-            ScanDurationMs = stopwatch.ElapsedMilliseconds,
+            ScanDurationMs = (long)duration.TotalMilliseconds,
             Roots = roots,
             Entries = WithOneGraphPerRepository(scanned.OrderBy(e => e.Root, StringComparer.Ordinal).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList()),
+            Health = cost.Summarise(scannedAt, duration, Math.Max(1, options.MaxParallelism), retried, lastError, lastErrorAt),
         };
+    }
+
+    private readonly Lock _errorLock = new();
+    private (string? Message, DateTimeOffset? At) _lastError;
+
+    /// <summary>The last full scan that failed outright, and when. Reported in every snapshot's <see cref="ScanHealth"/> from then on.</summary>
+    public (string? Message, DateTimeOffset? At) LastError
+    {
+        get
+        {
+            lock (_errorLock)
+            {
+                return _lastError;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Notes that a full scan failed outright, and returns the last snapshot with that in its health, to push so the
+    /// dashboard says so rather than just going stale. Its entries and scan time are left as they were.
+    /// </summary>
+    public MachineSnapshot? RecordFailure(string message, MachineSnapshot? last)
+    {
+        var at = _time.GetUtcNow();
+        var text = message.Length > 300 ? message[..300] + "…" : message;
+        lock (_errorLock)
+        {
+            _lastError = (text, at);
+        }
+
+        return last is null ? null : last with { Health = (last.Health ?? new ScanHealth()) with { LastError = text, LastErrorAt = at } };
+    }
+
+    /// <summary>
+    /// One top-level entry of a full scan, timed: its own clock, and the git calls made for it. Also says whether a
+    /// local git call timed out for it (a fetch or <c>ls-remote</c> that did is the network's doing, not the machine's).
+    /// </summary>
+    private async Task<(DevEntry? Entry, bool TimedOut)> ScanTopLevelAsync(string root, string path, ScanRequest request, int containerDepth, CancellationToken ct)
+    {
+        var cost = ScanCost.BeginEntry(path);
+        var entry = await ScanEntrySafelyAsync(root, path, request, containerDepth, useLastGood: true, ct).ConfigureAwait(false);
+        cost?.Stop();
+        return (entry, cost is { LocalTimeouts: > 0 });
     }
 
     /// <summary>
@@ -245,6 +329,13 @@ public sealed class MachineScanner
     /// </summary>
     private async Task<DevEntry?> ScanEntrySafelyAsync(string root, string path, ScanRequest request, int containerDepth, bool useLastGood, CancellationToken ct)
     {
+        var started = _time.GetTimestamp();
+        var entry = await ScanEntryCaughtAsync(root, path, request, containerDepth, useLastGood, ct).ConfigureAwait(false);
+        return entry is null ? null : entry with { ScanMs = (long)_time.GetElapsedTime(started).TotalMilliseconds };
+    }
+
+    private async Task<DevEntry?> ScanEntryCaughtAsync(string root, string path, ScanRequest request, int containerDepth, bool useLastGood, CancellationToken ct)
+    {
         try
         {
             return await ScanEntryAsync(root, path, request, containerDepth, useLastGood, ct).ConfigureAwait(false);
@@ -323,10 +414,10 @@ public sealed class MachineScanner
                     Path = path,
                     Kind = EntryKind.GitRepo,
                     Git = git,
-                    Description = DescriptionReader.Read(path),
+                    Description = ReadDescription(path),
                     LastModified = stats.LastModified,
                     Size = stats.Size,
-                    Pins = _options.CurrentValue.Toolchains.Enabled ? Toolchains.PinReader.Read(path) : null,
+                    Pins = _options.CurrentValue.Toolchains.Enabled ? ReadPins(path) : null,
                     Dependencies = _options.CurrentValue.Dependencies.Enabled ? _dependencies?.HealthOf(path) : null,
                 };
                 _lastGood[path] = (entry, _time.GetUtcNow());
@@ -377,7 +468,7 @@ public sealed class MachineScanner
             Name = Path.GetFileName(path),
             Path = path,
             Kind = EntryKind.NonGitFolder,
-            Description = DescriptionReader.Read(path),
+            Description = ReadDescription(path),
             Folder = Summarise(path),
             LastModified = stats.LastModified ?? new DateTimeOffset(Directory.GetLastWriteTimeUtc(path), TimeSpan.Zero),
             Size = stats.Size,
@@ -395,7 +486,12 @@ public sealed class MachineScanner
             _ => false,
         };
 
-        var stats = TreeWalker.Walk(path, measure, now);
+        TreeStats stats;
+        using (ScanCost.Start(measure ? "tree walk (sizes)" : "tree walk"))
+        {
+            stats = TreeWalker.Walk(path, measure, now);
+        }
+
         if (stats.Size is not null)
         {
             _sizes.Set(path, stats.Size);
@@ -403,6 +499,18 @@ public sealed class MachineScanner
         }
 
         return stats with { Size = WithoutDeletedDirs(path, cached) };
+    }
+
+    private static DescriptionInputs? ReadDescription(string path)
+    {
+        using var _ = ScanCost.Start("readme and manifests");
+        return DescriptionReader.Read(path);
+    }
+
+    private static IReadOnlyList<ToolchainPin>? ReadPins(string path)
+    {
+        using var _ = ScanCost.Start("toolchain pins");
+        return Toolchains.PinReader.Read(path);
     }
 
     /// <summary>

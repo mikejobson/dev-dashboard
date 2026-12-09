@@ -48,7 +48,10 @@ any pull request they opened. Only a repository's **own** T3 project counts: a p
 scanned repositories fall inside (one rooted at `~/Developer`, say) is shown for none of them. Worktrees
 T3 makes for its threads (`~/.t3/worktrees/…`) are listed on the repository they belong to, marked
 "T3 Code", and never offered for removal: archive the thread in T3 instead. `--no-t3` turns all of it off.
-If T3 Code is not installed or not running, nothing is reported and the scan carries on.
+If T3 Code is not installed or not running, nothing is reported and the scan carries on. Each full scan
+asks T3 for the threads of every repository; one T3 says is in no project is asked again only once an
+hour (`Agent:T3:NoProjectRecheckMinutes`), so a repository you have just added to T3 can take up to an
+hour to show its threads, or Refresh it.
 
 With actions on for that machine (`devdash-agent install --enable-actions`), the repo page also has **Open in T3** (opens the project in the
 T3 Code app on that machine) and **Ask Claude in T3**: a prompt, a machine, and a new branch

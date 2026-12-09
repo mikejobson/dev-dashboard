@@ -24,6 +24,9 @@ public sealed record SafetyRequest
 
     /// <summary>True when this scan has just fetched the repository, so the remote's tags are worth listing again.</summary>
     public bool Fetched { get; init; }
+
+    /// <summary>The repository's refs as the scan listed them (§29). Null: the tags are listed here.</summary>
+    public RefListing? Refs { get; init; }
 }
 
 /// <summary>
@@ -67,8 +70,14 @@ public sealed class SafetyCollector(GitRunner git, IOptionsMonitor<AgentOptions>
 
         var (branches, headOnRemote) = await OnRemoteAsync(Run, request).ConfigureAwait(false);
         var tags = await TagsAsync(path, Run, request, ct).ConfigureAwait(false);
-        var ignored = IgnoredWorthKeeping(path, request.Status.Ignored);
-        var secrets = SecretNames(path, request.Status);
+        List<string> ignored;
+        IReadOnlyList<string> secrets;
+        using (ScanCost.Start("ignored and secret files"))
+        {
+            ignored = IgnoredWorthKeeping(path, request.Status.Ignored);
+            secrets = SecretNames(path, request.Status);
+        }
+
         var index = await IndexAsync(path, request.GitDir ?? request.CommonDir, Run).ConfigureAwait(false);
         var unwatched = index?.Unwatched.Where(p => File.Exists(Path.Combine(path, p))).ToList();
         var registered = await RegisteredSubmodulePathsAsync(path).ConfigureAwait(false);
@@ -284,15 +293,25 @@ public sealed class SafetyCollector(GitRunner git, IOptionsMonitor<AgentOptions>
 
     private async Task<TagFacts> TagsAsync(string path, Func<string[], Task<GitResult>> run, SafetyRequest request, CancellationToken ct)
     {
-        var listed = RepoScanner.Required(await run(["for-each-ref", "--format=%(objectname)%1f%(refname)", "refs/tags"]).ConfigureAwait(false), "the tags");
         var local = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        const string prefix = "refs/tags/";
-        foreach (var line in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        if (request.Refs is { } refs)
         {
-            var f = line.TrimEnd('\r').Split(Sep);
-            if (f.Length == 2 && f[1].StartsWith(prefix, StringComparison.Ordinal))
+            foreach (var (name, sha) in refs.Tags())
             {
-                local[f[1][prefix.Length..]] = f[0];
+                local[name] = sha;
+            }
+        }
+        else
+        {
+            var listed = RepoScanner.Required(await run(["for-each-ref", "--format=%(objectname)%1f%(refname)", "refs/tags"]).ConfigureAwait(false), "the tags");
+            const string prefix = "refs/tags/";
+            foreach (var line in listed.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var f = line.TrimEnd('\r').Split(Sep);
+                if (f.Length == 2 && f[1].StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    local[f[1][prefix.Length..]] = f[0];
+                }
             }
         }
 

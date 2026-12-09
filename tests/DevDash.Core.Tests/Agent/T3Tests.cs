@@ -279,6 +279,68 @@ public sealed class T3Tests : IDisposable
     }
 
     [Fact]
+    public async Task A_repository_in_no_project_is_asked_about_again_only_after_the_recheck_time_and_always_on_a_rescan()
+    {
+        var own = Path.Combine(_dev, "own");
+        var loose = Path.Combine(_dev, "loose");
+        var tools = Tools()
+            .On(c => c.Arguments is ["thread", "list", ..] && c.Arguments[3] == own, _ => new ToolResult(0, ListJson("p-own", ("t-1", "2026-11-19T09:00:00Z", false)), "", false))
+            .On(c => c.Arguments is ["thread", "list", ..], _ => new ToolResult(1, "", "No T3 Code project matches '/x'.", false))
+            .On(c => c.Arguments is ["thread", "show", ..], c => new ToolResult(0, ShowJson(c.Arguments[2], pending: 0), "", false));
+        var clock = new DevDash.Tests.Shared.TestClock(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
+        var t3 = new T3Service(tools, new StaticOptions(Options()), NullLogger<T3Service>.Instance, clock, Env);
+        int Asked(string path) => tools.Calls.Count(c => c.Arguments is ["thread", "list", ..] && c.Arguments[3] == path);
+
+        await t3.EnrichAsync([Repo(own), Repo(loose)], fullScan: true, CancellationToken.None);
+        clock.Now = clock.Now.AddMinutes(15);
+        var second = await t3.EnrichAsync([Repo(own), Repo(loose)], fullScan: true, CancellationToken.None);
+
+        Assert.Equal((2, 1), (Asked(own), Asked(loose))); // a project's threads are asked for every scan; "no project" is remembered
+        Assert.Equal("p-own", second[0].T3?.ProjectId);
+        Assert.Null(second[1].T3);
+        Assert.Null(t3.Current?.Problem);
+
+        // A rescan of the one entry (after an action that may have made a project) asks.
+        await t3.EnrichAsync([Repo(loose)], fullScan: false, CancellationToken.None);
+        Assert.Equal(2, Asked(loose));
+
+        // And a full scan asks again once the recheck time has passed.
+        clock.Now = clock.Now.AddMinutes(61);
+        await t3.EnrichAsync([Repo(own), Repo(loose)], fullScan: true, CancellationToken.None);
+        Assert.Equal(3, Asked(loose));
+    }
+
+    [Fact]
+    public async Task Thread_shows_run_side_by_side_but_the_budget_goes_to_the_same_threads_in_the_same_order()
+    {
+        var repos = Enumerable.Range(0, 3).Select(i => Path.Combine(_dev, $"r{i}")).ToList();
+        var tools = Tools()
+            .On(c => c.Arguments is ["thread", "list", ..], c =>
+            {
+                var i = repos.IndexOf(c.Arguments[3]);
+                return new ToolResult(0, ListJson($"p-{i}", Enumerable.Range(0, 4).Select(t => ($"t-{i}-{t}", $"2026-11-1{9 - t}T09:00:00Z", false)).ToArray()), "", false);
+            })
+            .On(c => c.Arguments is ["thread", "show", ..], c =>
+            {
+                Thread.Sleep(20); // long enough for the shows to overlap if they are going to
+                return new ToolResult(0, ShowJson(c.Arguments[2], pending: 0), "", false);
+            });
+        var options = Options();
+        options.T3.MaxShowsPerScan = 6;
+        var t3 = Service(tools, options);
+
+        var entries = await t3.EnrichAsync(repos.Select(r => Repo(r)).ToList(), fullScan: true, CancellationToken.None);
+
+        // Six shows, in path order and newest thread first: all of r0's four, then r1's newest two. The rest come from the list.
+        var shown = tools.Calls.Where(c => c.Arguments is ["thread", "show", ..]).Select(c => c.Arguments[2]).Order().ToList();
+        Assert.Equal(["t-0-0", "t-0-1", "t-0-2", "t-0-3", "t-1-0", "t-1-1"], shown);
+        Assert.Equal(["t-0-0", "t-0-1", "t-0-2", "t-0-3"], entries[0].T3!.Threads.Select(t => t.Id));
+        Assert.All(entries[0].T3!.Threads, t => Assert.Equal("t3/fix-login", t.Branch));
+        Assert.Equal([true, true, false, false], entries[1].T3!.Threads.Select(t => t.Branch is not null));
+        Assert.All(entries[2].T3!.Threads, t => Assert.Null(t.Branch));
+    }
+
+    [Fact]
     public async Task T3_missing_or_not_answering_leaves_the_scan_alone()
     {
         var repos = Enumerable.Range(0, 20).Select(i => Repo(Path.Combine(_dev, $"r{i}"))).ToList();

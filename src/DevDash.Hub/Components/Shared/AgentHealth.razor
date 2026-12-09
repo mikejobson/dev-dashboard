@@ -1,0 +1,196 @@
+@* Agent health (§29): for each machine, what its last full scan cost and what went wrong in it. The facts come
+   from AgentHealthView, which the MCP list_machines tool uses too. An agent before 0.9.0 sends no scan health;
+   what can still be read from its snapshot (stale and unreadable entries) is shown, with a note to update it. *@
+@using DevDash.Contracts
+@using DevDash.Hub.Services
+
+@if (Machines.Count > 0)
+{
+    <h2 id="agent-health">Agent health <span class="muted small">what each machine's last scan cost, and what it could not read or fetch</span></h2>
+    @foreach (var row in AgentHealthView.For(Machines))
+    {
+        var health = row.Health;
+        var home = Fmt.HomeOf(row.Machine.Snapshot.Roots);
+        <details class="fold agent-health" id="health-@row.Machine.MachineId" open="@row.NeedsAttention" @key="row.Machine.MachineId">
+            <summary>
+                <strong>@row.Machine.Machine.Hostname</strong>
+                <span class="muted small">
+                    @if (health is not null)
+                    {
+                        <span title="@Fmt.Date(health.ScannedAt)">full scan @Fmt.Ago(health.ScannedAt, Now), took @Fmt.Duration(health.DurationMs)</span>
+                    }
+                    else
+                    {
+                        <span title="@Fmt.Date(row.Machine.Snapshot.ScannedAt)">scanned @Fmt.Ago(row.Machine.Snapshot.ScannedAt, Now) in @Fmt.Duration(row.Machine.Snapshot.ScanDurationMs)</span>
+                    }
+                </span>
+                @if (row.FailingNow)
+                {
+                    <span class="chip danger gap">last scan failed</span>
+                }
+                @if (health is { GitTimeouts: > 0 })
+                {
+                    <span class="chip warn gap" title="git calls that ran out of time in the last full scan">@Fmt.Count(health.GitTimeouts, "git timeout")</span>
+                }
+                @if (row.Unread.Count > 0)
+                {
+                    <span class="chip warn gap">@row.Unread.Count stale or unreadable</span>
+                }
+                @if (row.FailingFetches.Count > 0)
+                {
+                    <span class="chip warn gap">@Fmt.Count(row.FailingFetches.Count, "fetch", "fetches") failing</span>
+                }
+                @if (!row.NeedsAttention && row.Reported)
+                {
+                    <span class="chip ok gap">ok</span>
+                }
+            </summary>
+
+            <div class="card">
+                @if (health is null)
+                {
+                    <p class="muted small">@AgentHealthView.UpdateHint</p>
+                }
+                else
+                {
+                    <dl class="kv">
+                        <dt>Last full scan</dt>
+                        <dd>
+                            <span title="@Fmt.Date(health.ScannedAt)">@Fmt.Ago(health.ScannedAt, Now)</span>,
+                            @Fmt.Duration(health.DurationMs), @health.Parallelism at a time,
+                            @Fmt.Count(health.GitCalls, "git call")@(health.GitTimeouts > 0 ? $" ({health.GitTimeouts} timed out)" : "")
+                            @if (health.Retried > 0)
+                            {
+                                <span class="sub"> · @Fmt.Count(health.Retried, "entry", "entries") scanned again on its own after git timed out</span>
+                            }
+                        </dd>
+                        @if (health.LastError is not null)
+                        {
+                            <dt>Last scan error</dt>
+                            <dd>
+                                <span class="@(row.FailingNow ? "chip danger" : "sub")" title="@Fmt.Date(health.LastErrorAt)">@Fmt.Ago(health.LastErrorAt, Now)</span>
+                                <span class="mono">@health.LastError</span>
+                                @if (!row.FailingNow)
+                                {
+                                    <span class="sub"> (scans have worked since)</span>
+                                }
+                            </dd>
+                        }
+                    </dl>
+
+                    @if (health.SlowestEntries.Count > 0)
+                    {
+                        <h4>Slowest entries</h4>
+                        <div class="table-wrap">
+                            <table class="stack">
+                                <thead><tr><th>Entry</th><th class="right">Time</th><th class="right">git calls</th></tr></thead>
+                                <tbody>
+                                    @foreach (var entry in health.SlowestEntries)
+                                    {
+                                        <tr>
+                                            <td class="cell-main mono truncate" title="@entry.Path">@Fmt.Tilde(entry.Path, home)</td>
+                                            <td data-label="Time" class="right nowrap">@Fmt.Duration(entry.Ms)</td>
+                                            <td data-label="git calls" class="right nowrap">@entry.GitCalls@(entry.GitTimeouts > 0 ? $" ({entry.GitTimeouts} timed out)" : "")</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+
+                    @if (health.Commands.Count > 0)
+                    {
+                        <h4>Most time spent on</h4>
+                        <p class="muted small">Added up over the scan. Entries are scanned side by side, so these add up to more than the scan took.</p>
+                        <div class="table-wrap">
+                            <table class="stack">
+                                <thead><tr><th>Command</th><th class="right">Calls</th><th class="right">In all</th><th class="right">Slowest</th></tr></thead>
+                                <tbody>
+                                    @foreach (var command in health.Commands)
+                                    {
+                                        <tr>
+                                            <td class="cell-main mono">@command.Name</td>
+                                            <td data-label="Calls" class="right nowrap">@command.Calls@(command.TimedOut > 0 ? $" ({command.TimedOut} timed out)" : "")</td>
+                                            <td data-label="In all" class="right nowrap">@Fmt.Duration(command.TotalMs)</td>
+                                            <td data-label="Slowest" class="right nowrap">@Fmt.Duration(command.MaxMs)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                }
+
+                @if (row.Unread.Count > 0)
+                {
+                    <h4>Stale or unreadable <span class="muted small">@row.Unread.Count</span></h4>
+                    <div class="table-wrap">
+                        <table class="stack">
+                            <thead><tr><th>Entry</th><th>State</th><th>Why</th></tr></thead>
+                            <tbody>
+                                @foreach (var entry in row.Unread.Take(AgentHealthView.MaxListed))
+                                {
+                                    <tr>
+                                        <td class="cell-main mono truncate" title="@entry.Path">@Fmt.Tilde(entry.Path, home)</td>
+                                        <td data-label="State" class="nowrap">
+                                            @if (entry.Stale)
+                                            {
+                                                <span class="chip warn" title="Shown as last read, @Fmt.Date(entry.Since). Never called safe to remove while stale.">stale since @Fmt.Ago(entry.Since, Now)</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="chip danger">unreadable</span>
+                                            }
+                                        </td>
+                                        <td data-label="Why" class="sub">@entry.Reason</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+
+                @if (row.FailingFetches.Count > 0)
+                {
+                    <h4>Fetches failing <span class="muted small">@row.FailingFetches.Count</span></h4>
+                    <p class="muted small">Ahead and behind counts, gone branches and "on a remote" are as of the last fetch that worked.</p>
+                    <div class="table-wrap">
+                        <table class="stack">
+                            <thead><tr><th>Repository</th><th>Problem</th><th class="right">Last worked</th><th class="right">Next try</th></tr></thead>
+                            <tbody>
+                                @foreach (var failing in row.FailingFetches.Take(AgentHealthView.MaxListed))
+                                {
+                                    <tr>
+                                        <td class="cell-main mono truncate" title="@failing.Path">@Fmt.Tilde(failing.Path, home)</td>
+                                        <td data-label="Problem">
+                                            <span class="chip warn">@AgentHealthView.Describe(failing.Fetch.Problem)</span>
+                                            <span class="sub">@Fmt.Count(failing.Fetch.Failures, "failure") in a row</span>
+                                            <div class="sub mono">@failing.Fetch.LastError</div>
+                                        </td>
+                                        <td data-label="Last worked" class="right nowrap sub" title="@Fmt.Date(failing.Fetch.LastSuccessAt)">@Fmt.Ago(failing.Fetch.LastSuccessAt, Now)</td>
+                                        <td data-label="Next try" class="right nowrap sub" title="@Fmt.Date(failing.Fetch.NextAttemptAt)">@NextTry(failing.Fetch.NextAttemptAt)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                else if (health is not null && row.Unread.Count == 0 && !row.FailingNow)
+                {
+                    <p class="muted small">Every entry was read in the last scan, and no fetch is failing.</p>
+                }
+            </div>
+        </details>
+    }
+}
+
+@code {
+    /// <summary>The machines to show, as the page has them.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<MachineView> Machines { get; set; } = [];
+
+    /// <summary>The page's clock.</summary>
+    [Parameter, EditorRequired] public DateTimeOffset Now { get; set; }
+
+    private string NextTry(DateTimeOffset? at) =>
+        at is not { } when ? "" : when <= Now ? "next scan" : "in " + Fmt.Duration((long)(when - Now).TotalMilliseconds);
+}

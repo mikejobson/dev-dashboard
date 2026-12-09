@@ -39,7 +39,9 @@ public sealed class DashboardTools(
     [McpServerTool(Name = "list_machines", Title = "List machines", ReadOnly = true, Idempotent = true, OpenWorld = false)]
     [Description("Lists every machine whose DevDash agent reports to the hub: name, OS, online or last seen, agent version (and whether an update is out), " +
                  "scan roots, and capabilities, i.e. which actions its agent accepts (actions, refresh, pull, clean build dirs). " +
-                 "Use it to learn machine names for the 'machine' filter of other tools, or to see why an action would be refused.")]
+                 "Each machine also has 'health': when its last full scan ran and how long it took, the slowest entries and the commands that cost most, " +
+                 "the last scan error, entries shown stale or unreadable and why, and repositories whose fetch is failing (sign-in, remote gone, offline). " +
+                 "Use it to learn machine names for the 'machine' filter of other tools, to see why an action would be refused, or why a machine's data looks old.")]
     public string ListMachines()
     {
         var machines = snapshots.Machines.Select(m =>
@@ -69,6 +71,7 @@ public sealed class DashboardTools(
                     updateMode = info.UpdateMode,
                 },
                 toolchainsReported = info.Toolchains is not null,
+                health = AgentHealthView.Json(AgentHealthView.Of(m)),
             };
         });
 

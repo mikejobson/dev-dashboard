@@ -38,7 +38,9 @@ public sealed class SquashDetector(GitRunner git)
     private readonly ConcurrentDictionary<(string Branch, string Trunk), string?> _cache = new();
 
     /// <summary>Returns the branches with <see cref="BranchInfo.SquashMergedInto"/> filled in where it was proven.</summary>
-    public async Task<IReadOnlyList<BranchInfo>> DetectAsync(string path, string? trunkRef, IReadOnlyList<BranchInfo> branches, TimeSpan timeout, CancellationToken ct)
+    /// <param name="trunkCommit">The commit <c>refs/remotes/&lt;trunkRef&gt;</c> points at, when the scan's ref listing has it
+    /// (<see cref="RefListing.CommitOf"/>). Null: asked here with <c>rev-parse</c>.</param>
+    public async Task<IReadOnlyList<BranchInfo>> DetectAsync(string path, string? trunkRef, IReadOnlyList<BranchInfo> branches, TimeSpan timeout, CancellationToken ct, string? trunkCommit = null)
     {
         Task<GitResult> Run(IReadOnlyList<string> args) => git.RunAsync(path, args, timeout, ct);
 
@@ -53,8 +55,13 @@ public sealed class SquashDetector(GitRunner git)
         }
 
         // Only a remote-tracking trunk proves anything: a change that is only on a local branch is still only here.
-        var trunk = await Run(["rev-parse", "--verify", "--quiet", "refs/remotes/" + trunkRef + "^{commit}"]).ConfigureAwait(false);
-        var trunkSha = trunk.Ok ? trunk.StdOut.Trim() : "";
+        var trunkSha = trunkCommit ?? "";
+        if (!CommitLogParser.IsSha(trunkSha))
+        {
+            var trunk = await Run(["rev-parse", "--verify", "--quiet", "refs/remotes/" + trunkRef + "^{commit}"]).ConfigureAwait(false);
+            trunkSha = trunk.Ok ? trunk.StdOut.Trim() : "";
+        }
+
         if (!CommitLogParser.IsSha(trunkSha))
         {
             return branches;

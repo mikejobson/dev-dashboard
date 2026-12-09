@@ -26,6 +26,12 @@ namespace DevDash.Agent.T3Code;
 public sealed class T3Service
 {
     private const int Parallelism = 4;
+
+    /// <summary>
+    /// <c>thread show</c> calls at once. Two, not four: on a busy machine four at a time made each one slower than
+    /// the time it saved, and some ran into the time limit (measured for §29).
+    /// </summary>
+    private const int ShowParallelism = 2;
     private const int GiveUpAfter = 3;
     private const string NoProject = "No T3 Code project matches";
 
@@ -45,6 +51,9 @@ public sealed class T3Service
     // The project rule, as of the last full scan (and the single-entry rescans since).
     private Dictionary<string, string> _owners = new(StringComparer.Ordinal);
     private HashSet<string> _ambiguous = new(StringComparer.Ordinal);
+
+    // Repositories T3 said have no project, and when: a full scan does not ask again until NoProjectRecheckMinutes pass.
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _noProject = new(StringComparer.Ordinal);
 
     // The last thread show of each thread, and the updatedAt it was shown at.
     private readonly ConcurrentDictionary<string, (DateTimeOffset? UpdatedAt, T3Thread Thread)> _shown = new(StringComparer.Ordinal);
@@ -170,9 +179,25 @@ public sealed class T3Service
                     return;
                 }
 
+                // T3 said a moment ago that this repository is in no project: an answer that rarely changes, and
+                // not worth a second of the scan each time. Rescans of one entry always ask.
+                if (fullScan && _noProject.TryGetValue(path, out var said) && _time.GetUtcNow() - said < TimeSpan.FromMinutes(Options.NoProjectRecheckMinutes))
+                {
+                    lookups[path] = new Lookup(null, [], Failed: false);
+                    return;
+                }
+
                 var lookup = await LookupAsync(cli, path, token).ConfigureAwait(false);
                 Interlocked.Increment(ref lookup.Failed ? ref failures : ref answers);
                 lookups[path] = lookup;
+                if (lookup is { Failed: false, NoProject: true })
+                {
+                    _noProject[path] = _time.GetUtcNow();
+                }
+                else if (!lookup.Failed)
+                {
+                    _noProject.TryRemove(path, out _);
+                }
             }).ConfigureAwait(false);
 
             lock (_infoLock)
@@ -184,11 +209,7 @@ public sealed class T3Service
             ApplyProjectRule(found.ToDictionary(f => f.Key, f => f.Value.ProjectId!, StringComparer.Ordinal), fullScan);
 
             var budget = new Budget(Math.Max(0, Options.MaxShowsPerScan));
-            var projects = new Dictionary<string, T3Project>(StringComparer.Ordinal);
-            foreach (var (path, lookup) in found.Where(f => !_ambiguous.Contains(f.Value.ProjectId!)).OrderBy(f => f.Key, StringComparer.Ordinal))
-            {
-                projects[path] = await BuildAsync(cli, lookup, budget, ct).ConfigureAwait(false);
-            }
+            var projects = await BuildAllAsync(cli, found.Where(f => !_ambiguous.Contains(f.Value.ProjectId!)).OrderBy(f => f.Key, StringComparer.Ordinal).ToList(), budget, ct).ConfigureAwait(false);
 
             if (fullScan)
             {
@@ -244,7 +265,8 @@ public sealed class T3Service
     /// <summary>Whether a project id is shared by several repositories, as far as the scans so far tell.</summary>
     internal bool IsShared(string projectId) => _ambiguous.Contains(projectId);
 
-    private sealed record Lookup(string? ProjectId, IReadOnlyList<T3ListedThread> Threads, bool Failed);
+    /// <param name="NoProject">T3 answered that no project holds the path.</param>
+    private sealed record Lookup(string? ProjectId, IReadOnlyList<T3ListedThread> Threads, bool Failed, bool NoProject = false);
 
     private sealed class Budget(int shows)
     {
@@ -265,7 +287,7 @@ public sealed class T3Service
                     _logger.LogDebug("t3 thread list for {Path} failed: {Problem}", path, Describe(result));
                 }
 
-                return new Lookup(null, [], Failed: !none);
+                return new Lookup(null, [], Failed: !none, NoProject: none);
             }
 
             if (T3Parser.ParseThreadList(result.StdOut) is not { } threads)
@@ -285,46 +307,106 @@ public sealed class T3Service
         }
     }
 
-    private async Task<T3Project> BuildAsync(T3Cli cli, Lookup lookup, Budget budget, CancellationToken ct)
+    /// <summary>
+    /// Each project's threads, newest first, at most <see cref="T3Project.MaxThreads"/>, filled in from <c>thread show</c>
+    /// where its <c>updatedAt</c> moved. The shows run <see cref="ShowParallelism"/> at a time (§29; one after another they
+    /// were most of the time T3 cost a scan): which threads are shown, and so where the budget goes, is decided in
+    /// order first, a round at a time, so the outcome does not depend on which show finishes first. A thread a show
+    /// finds archived makes room for the next one, in the next round.
+    /// </summary>
+    private async Task<Dictionary<string, T3Project>> BuildAllAsync(T3Cli cli, IReadOnlyList<KeyValuePair<string, Lookup>> found, Budget budget, CancellationToken ct)
     {
-        var open = lookup.Threads.Where(t => !t.Archived).OrderByDescending(t => t.Thread.UpdatedAt ?? t.Thread.CreatedAt).ToList();
-        var threads = new List<T3Thread>();
-        foreach (var listed in open)
+        var plans = found.Select(f => new Plan(f.Key, f.Value)).ToList();
+        while (true)
         {
-            if (threads.Count >= T3Project.MaxThreads)
+            // Plan this round: the next candidates of every project that still has room, in order.
+            var shows = new List<(Plan Plan, int Index)>();
+            var round = new List<(Plan Plan, List<int> Window)>();
+            foreach (var plan in plans.Where(p => p.HasMore))
+            {
+                var window = plan.NextWindow();
+                round.Add((plan, window));
+                foreach (var i in window)
+                {
+                    var thread = plan.Open[i].Thread;
+                    if (!(_shown.TryGetValue(thread.Id, out var cached) && cached.UpdatedAt == thread.UpdatedAt) && budget.Take())
+                    {
+                        shows.Add((plan, i));
+                    }
+                }
+            }
+
+            if (round.Count == 0)
             {
                 break;
             }
 
-            var thread = listed.Thread;
-            if (_shown.TryGetValue(thread.Id, out var cached) && cached.UpdatedAt == thread.UpdatedAt)
-            {
-                threads.Add(Merge(thread, cached.Thread));
-                continue;
-            }
+            var results = new ConcurrentDictionary<(string, int), T3ListedThread?>();
+            await Parallel.ForEachAsync(shows, new ParallelOptions { MaxDegreeOfParallelism = ShowParallelism, CancellationToken = ct }, async (show, token) =>
+                results[(show.Plan.Path, show.Index)] = await ShowAsync(cli, show.Plan.Open[show.Index].Thread.Id, token).ConfigureAwait(false)).ConfigureAwait(false);
 
-            if (budget.Take() && await ShowAsync(cli, thread.Id, ct).ConfigureAwait(false) is { } shown)
+            foreach (var (plan, window) in round)
             {
-                if (shown.Archived)
+                foreach (var i in window)
                 {
-                    continue;
+                    var thread = plan.Open[i].Thread;
+                    if (_shown.TryGetValue(thread.Id, out var cached) && cached.UpdatedAt == thread.UpdatedAt && !results.ContainsKey((plan.Path, i)))
+                    {
+                        plan.Threads.Add(Merge(thread, cached.Thread));
+                    }
+                    else if (results.TryGetValue((plan.Path, i), out var shown) && shown is not null)
+                    {
+                        if (shown.Archived)
+                        {
+                            continue;
+                        }
+
+                        _shown[thread.Id] = (thread.UpdatedAt, shown.Thread);
+                        plan.Threads.Add(Merge(thread, shown.Thread));
+                    }
+                    else
+                    {
+                        // No details this time (none left in this scan's budget, or show failed): the list's own fields.
+                        plan.Threads.Add(cached.Thread is null ? thread : Merge(thread, cached.Thread));
+                    }
                 }
-
-                _shown[thread.Id] = (thread.UpdatedAt, shown.Thread);
-                threads.Add(Merge(thread, shown.Thread));
-                continue;
             }
-
-            // No details this time (none left in this scan's budget, or show failed): the list's own fields.
-            threads.Add(cached.Thread is null ? thread : Merge(thread, cached.Thread));
         }
 
-        return new T3Project
+        return plans.ToDictionary(
+            p => p.Path,
+            p => new T3Project
+            {
+                ProjectId = p.Lookup.ProjectId!,
+                Threads = p.Threads,
+                ThreadCount = p.Open.Count > p.Threads.Count ? p.Open.Count : null,
+            },
+            StringComparer.Ordinal);
+    }
+
+    /// <summary>One project's threads while they are being worked out.</summary>
+    private sealed class Plan(string path, Lookup lookup)
+    {
+        private int _next;
+
+        public string Path => path;
+
+        public Lookup Lookup => lookup;
+
+        public List<T3ListedThread> Open { get; } = lookup.Threads.Where(t => !t.Archived).OrderByDescending(t => t.Thread.UpdatedAt ?? t.Thread.CreatedAt).ToList();
+
+        public List<T3Thread> Threads { get; } = [];
+
+        public bool HasMore => Threads.Count < T3Project.MaxThreads && _next < Open.Count;
+
+        /// <summary>The next threads to consider: as many as there is room for.</summary>
+        public List<int> NextWindow()
         {
-            ProjectId = lookup.ProjectId!,
-            Threads = threads,
-            ThreadCount = open.Count > threads.Count ? open.Count : null,
-        };
+            var take = Math.Min(T3Project.MaxThreads - Threads.Count, Open.Count - _next);
+            var window = Enumerable.Range(_next, take).ToList();
+            _next += take;
+            return window;
+        }
     }
 
     private async Task<T3ListedThread?> ShowAsync(T3Cli cli, string id, CancellationToken ct)

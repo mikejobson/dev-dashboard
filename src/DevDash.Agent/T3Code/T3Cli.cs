@@ -33,7 +33,22 @@ public sealed class T3Cli(IToolRunner runner, string fileName)
     public Task<ToolResult> StartThreadAsync(string repoPath, string prompt, string title, string worktreeBase, string newBranch, TimeSpan timeout, CancellationToken ct) =>
         RunAsync(StartArguments(repoPath, title, worktreeBase, newBranch), timeout, ct, prompt, repoPath);
 
-    private Task<ToolResult> RunAsync(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct, string? input = null, string? workingDirectory = null) =>
+    private async Task<ToolResult> RunAsync(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct, string? input = null, string? workingDirectory = null)
+    {
+        // Timed for the scan's cost summary (§29); a no-op outside a scan. Named by command, never by path or id.
+        using var cost = Scanning.ScanCost.Start(CostName(arguments));
+        var result = await RunCoreAsync(arguments, timeout, ct, input, workingDirectory).ConfigureAwait(false);
+        cost?.Finish(result.TimedOut);
+        return result;
+    }
+
+    /// <summary><c>t3 thread list</c>, <c>t3 --version</c>: the command, without a path, id or prompt.</summary>
+    internal static string CostName(IReadOnlyList<string> arguments) =>
+        arguments.Count > 0 && arguments[0].StartsWith('-')
+            ? "t3 " + arguments[0]
+            : "t3 " + string.Join(' ', arguments.TakeWhile(a => !a.StartsWith('-') && !a.Contains('/') && !a.Contains('\\')).Take(2));
+
+    private Task<ToolResult> RunCoreAsync(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct, string? input, string? workingDirectory) =>
         runner.RunAsync(
             new ToolCommand(fileName, arguments)
             {

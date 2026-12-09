@@ -116,7 +116,9 @@ It reads them with `git status`, `for-each-ref`, `worktree list`, `stash list`, 
 you click **Refresh** for that repo), which updates remote-tracking refs and nothing else. When it fetches it
 also runs `git ls-remote --tags`, which lists the remote's tags and writes nothing. Turn both off with
 `--no-fetch` or `"Agent": { "AutoFetch": { "Enabled": false } }`; a machine with it off never talks to a remote, Refresh included. Credential prompts are disabled and every git call
-has a timeout.
+has a timeout. Once git (or a toolchain command) has exited, its output is read for 5 seconds more at
+most: a program it started that lives on, such as a credential helper daemon or an ssh connection kept
+open, cannot hold up the scan. The agent logs it when that happens.
 
 It never opens a file in your working trees apart from the README and manifests it describes a repo
 from, and the small files that pin a tool version (`global.json`, `.nvmrc`, `.node-version`,

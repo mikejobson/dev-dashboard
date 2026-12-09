@@ -55,3 +55,15 @@ public sealed class UnixTheoryAttribute : TheoryAttribute
         }
     }
 }
+
+/// <summary>A fact that only means something on Windows (the Recycle Bin): skipped elsewhere, so the gap shows.</summary>
+public sealed class WindowsFactAttribute : FactAttribute
+{
+    public WindowsFactAttribute(string reason)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip = $"Windows only: {reason}";
+        }
+    }
+}

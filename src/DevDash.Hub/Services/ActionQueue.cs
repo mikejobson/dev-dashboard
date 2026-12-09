@@ -726,11 +726,18 @@ public sealed class ActionQueue(
 
         if (row.Kind is AgentActionKind.RemoveProject or AgentActionKind.ArchiveProject)
         {
-            if (succeeded)
+            // 0.9.0 agents: an archive that was written and checked, but whose folder could not go to the trash, is kept
+            // and reported with the failure. It is recorded like any archive, so it can be restored; the folder is still
+            // there, and the removed-projects list shows an archived project whatever is at its old path.
+            var archive = row.Kind == AgentActionKind.ArchiveProject ? Archives.Recorded(result.Archive) : null;
+            if (succeeded || archive is not null)
             {
                 // An older removal's tombstone for the same folder is replaced by this one. An archive's is kept: its archive is still there.
-                await db.RemovedProjects.Where(r => r.MachineId == row.MachineId && r.Path == row.RepoPath && r.ActionId != actionId && r.Kind == null).ExecuteDeleteAsync(ct);
-                var archive = row.Kind == AgentActionKind.ArchiveProject ? Archives.Recorded(result.Archive) : null;
+                if (succeeded)
+                {
+                    await db.RemovedProjects.Where(r => r.MachineId == row.MachineId && r.Path == row.RepoPath && r.ActionId != actionId && r.Kind == null).ExecuteDeleteAsync(ct);
+                }
+
                 await db.RemovedProjects.Where(r => r.ActionId == actionId).ExecuteUpdateAsync(s => s
                     .SetProperty(r => r.RemovedAt, now)
                     .SetProperty(r => r.ArchivePath, archive == null ? null : archive.ArchivePath)

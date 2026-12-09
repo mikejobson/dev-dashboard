@@ -904,6 +904,32 @@ public sealed class ProjectActionTests : IDisposable
         Assert.Contains("already has everything", again.Output);
     }
 
+    [UnixFact("a shell script wraps git to slow its merge down")]
+    public async Task A_slow_fast_forward_gets_the_write_timeout_not_the_read_one()
+    {
+        // A git that takes 4 seconds over a merge, as a large checkout, Git LFS or a virus scanner can, and is quick otherwise.
+        var wrapper = Path.Combine(_root, "slow-git.sh");
+        File.WriteAllText(wrapper, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = merge ] && sleep 4; done\nexec git \"$@\"\n");
+        File.SetUnixFileMode(wrapper, (UnixFileMode)Convert.ToInt32("755", 8));
+        var slow = new GitRunner(wrapper);
+        var validator = new ActionValidator(_git, _monitor, _removals, _known);
+        var executor = new ActionExecutor(slow, validator, _monitor, NullLogger<ActionExecutor>.Instance,
+            projects: new ProjectActions(slow, validator, _monitor, NullLogger<ProjectActions>.Instance, _scanner, new FolderTrash(_trash), _removals));
+        _options.GitTimeoutSeconds = 3;
+        CommitUpstream("new on the remote");
+
+        // A write timeout no longer than the read one: the merge is stopped, as every one was before 0.9.0.
+        _options.Actions.WriteTimeoutSeconds = 1;
+        var stopped = await executor.ExecuteAsync(AgentAction.PullFastForward(Widget, "origin", "main"), CancellationToken.None);
+        Assert.False(stopped.Succeeded, stopped.Output);
+        Assert.Contains("timed out", stopped.Output);
+
+        _options.Actions.WriteTimeoutSeconds = 60;
+        var outcome = await executor.ExecuteAsync(AgentAction.PullFastForward(Widget, "origin", "main"), CancellationToken.None);
+        Assert.True(outcome.Succeeded, outcome.Output);
+        Assert.Equal(Head(_seed), Head(Widget));
+    }
+
     [Fact]
     public async Task Never_pulls_into_a_working_tree_with_uncommitted_changes()
     {

@@ -402,6 +402,35 @@ public sealed class ArchiveTests : IDisposable
         Assert.Null(outcome.Archive);
     }
 
+    [UnixFact("neither a named pipe nor a socket lives in the Windows file system")]
+    public async Task Sockets_and_named_pipes_are_left_out_never_opened_and_listed_as_skipped()
+    {
+        // A named pipe nobody writes to (opening it would block for ever) and a socket inside .git, where git's
+        // fsmonitor daemon keeps one (opening it fails). Both used to stop every archive of the project.
+        Tool("mkfifo", Path.Combine(Widget, "pipe"));
+        using var socket = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+        socket.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(Path.Combine(Widget, ".git", "s.sock")));
+        socket.Listen();
+        File.WriteAllText(Path.Combine(Widget, "empty.txt"), "");
+
+        var outcome = await Run(await ArchiveOf(Widget)).WaitAsync(TimeSpan.FromMinutes(2));
+
+        Assert.True(outcome.Succeeded, outcome.Output);
+        var manifest = ManifestOf(outcome);
+        Assert.Equal([".git/s.sock (a socket, not content)", "pipe (a named pipe, not content)"], manifest.Skipped.Order(StringComparer.Ordinal));
+        Assert.Contains("named pipe", outcome.Output);
+
+        var listing = Tool("tar", "-tzf", outcome.Archive!.ArchivePath);
+        Assert.DoesNotContain("widget/pipe", listing);
+        Assert.DoesNotContain("s.sock", listing);
+        Assert.Contains("widget/empty.txt", listing); // an empty regular file is still archived
+
+        var restored = await Run(AgentAction.RestoreArchive(outcome.Archive.ArchivePath, manifest.ArchiveSha256, Widget));
+        Assert.True(restored.Succeeded, restored.Output);
+        Assert.Equal("", File.ReadAllText(Path.Combine(Widget, "empty.txt")));
+        Assert.False(Path.Exists(Path.Combine(Widget, "pipe")));
+    }
+
     [Fact]
     public async Task A_file_written_while_archiving_stops_it()
     {
@@ -442,13 +471,31 @@ public sealed class ArchiveTests : IDisposable
     }
 
     [Fact]
-    public async Task A_failed_move_to_the_trash_deletes_the_archive_again()
+    public async Task A_failed_move_to_the_trash_keeps_the_checked_archive_and_says_the_folder_is_still_there()
     {
+        MakeAtRisk();
         var outcome = await Run(await ArchiveOf(Widget), Archives(trash: new BrokenTrash()));
+
+        // Not a success: the folder was not removed. But the archive was written and checked, and a failed move may
+        // already have taken part of the folder, so the archive is kept and reported, to be recorded and restorable.
         Assert.False(outcome.Succeeded, outcome.Output);
-        Assert.Contains("archive was deleted again", outcome.Output);
+        Assert.False(outcome.Refused);
+        Assert.Contains("could not move the folder to the trash", outcome.Output);
+        Assert.Contains("The archive and its manifest are kept", outcome.Output);
+        Assert.Contains($"{Widget} was not removed", outcome.Output);
         Assert.True(Directory.Exists(Widget));
-        Assert.Empty(ArchiveFolderFiles());
+        Assert.Equal([Widget], outcome.AffectedPaths);
+
+        var manifest = ManifestOf(outcome);
+        Assert.Equal(2, ArchiveFolderFiles().Length); // the archive and its manifest, no .partial
+        Assert.Equal(ProjectArchive.Sha256Of(outcome.Archive!.ArchivePath, CancellationToken.None), manifest.ArchiveSha256);
+        Assert.False(_removals.Allows(Widget, _origin)); // nothing was removed, so no re-clone is due
+
+        // It restores like any other archive, into a folder that is free.
+        var elsewhere = Path.Combine(_dev, "widget-restored");
+        var restored = await Run(AgentAction.RestoreArchive(outcome.Archive.ArchivePath, manifest.ArchiveSha256, elsewhere));
+        Assert.True(restored.Succeeded, restored.Output);
+        Assert.Equal("only here\n", File.ReadAllText(Path.Combine(elsewhere, "local.txt")));
     }
 
     [Fact]

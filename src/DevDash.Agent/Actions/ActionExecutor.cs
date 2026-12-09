@@ -189,6 +189,8 @@ public sealed class ActionExecutor(
 
             var current = options.CurrentValue;
             var local = TimeSpan.FromSeconds(current.GitTimeoutSeconds);
+            // Every kind below changes the repository: local ones get the write timeout, not the read one.
+            var write = TimeSpan.FromSeconds(Math.Max(current.GitTimeoutSeconds, current.Actions.WriteTimeoutSeconds));
             var network = TimeSpan.FromSeconds(Math.Max(10, current.Actions.NetworkTimeoutSeconds));
             var repo = action!.RepoPath!;
 
@@ -253,9 +255,8 @@ public sealed class ActionExecutor(
             }
 
             logger.LogInformation("Running action: {Command}", AgentActions.CommandLine(action));
-            var result = action.Kind is AgentActionKind.Fetch
-                ? await git.FetchAsync(repo, network, ct).ConfigureAwait(false)
-                : await git.ExecuteAsync(repo, [.. Prefix, .. AgentActions.GitArgs(action)], action.Kind is AgentActionKind.Push ? network : local, ct, runHooks: action.Kind is AgentActionKind.Push).ConfigureAwait(false);
+            var result = await git.ExecuteAsync(repo, [.. Prefix, .. AgentActions.GitArgs(action)], action.Kind is AgentActionKind.Fetch or AgentActionKind.Push ? network : write, ct,
+                runHooks: action.Kind is AgentActionKind.Push, write: true).ConfigureAwait(false);
 
             // A failed push or fetch repeats the remote's URL, token and all; the output goes to the hub.
             var output = DevDash.Core.Git.RemoteUrlNormalizer.RedactCredentials(string.Join('\n', new[] { result.StdOut.Trim(), result.StdErr.Trim() }.Where(s => s.Length > 0)));
@@ -283,7 +284,7 @@ public sealed class ActionExecutor(
     private async Task<string?> BehindRefusalAsync(AgentAction action, TimeSpan local, TimeSpan network, CancellationToken ct)
     {
         var repo = action.RepoPath!;
-        var fetch = await git.ExecuteAsync(repo, [.. Prefix, "fetch", "--prune", "--quiet", "--", action.Remote!], network, ct).ConfigureAwait(false);
+        var fetch = await git.ExecuteAsync(repo, [.. Prefix, "fetch", "--prune", "--quiet", "--", action.Remote!], network, ct, write: true).ConfigureAwait(false);
         if (!fetch.Ok)
         {
             return $"could not fetch {action.Remote} to check whether {action.Branch} is behind: {AgentActions.Truncate(fetch.StdErr)}";

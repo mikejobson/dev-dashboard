@@ -56,7 +56,8 @@ internal static class ProjectArchive
     /// Walks <paramref name="root"/> without following any link. A folder is left out when
     /// <paramref name="exclude"/> says so (asked only about folders that are build output by name, never inside
     /// <c>.git</c>). On Windows a link cannot go in a zip, so it is listed in <see cref="ArchivePlan.Skipped"/>; so is
-    /// a link that leads out of the project (absolute, or up past its folder), which a restore would refuse.
+    /// a link that leads out of the project (absolute, or up past its folder), which a restore would refuse, and so
+    /// is a socket, a named pipe or a device (<see cref="SpecialFile"/>), which is never opened.
     /// </summary>
     public static async Task<ArchivePlan> PlanAsync(
         string root, Func<string, string, CancellationToken, Task<bool>>? exclude, bool storeLinks, CancellationToken ct)
@@ -116,6 +117,13 @@ internal static class ProjectArchive
 
                     items.Add(Item(sub, childName, ArchiveEntryKind.Directory));
                     await WalkAsync(sub, childName, childRelative, git).ConfigureAwait(false);
+                    continue;
+                }
+
+                // A socket, a named pipe or a device is not content, and opening one fails or blocks for ever.
+                if (SpecialFile.KindOf((FileInfo)child) is { } special)
+                {
+                    skipped.Add($"{childRelative} ({special}, not content)");
                     continue;
                 }
 
@@ -674,13 +682,18 @@ internal static class ProjectArchive
     /// A file read for an archive: exactly the size the walk saw, hashed as it goes. Shorter or longer than
     /// that means it changed while being archived, and the archive is abandoned.
     /// </summary>
-    private sealed class ExactFile(FileStream inner, ArchiveItem item) : Stream
+    private sealed class ExactFile(FileStream? inner, ArchiveItem item) : Stream
     {
         private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private long _position;
 
+        /// <summary>
+        /// Opens the file, unless the walk saw it empty: then there is nothing to read, and not opening it means that
+        /// a named pipe the walk could not tell from a file (<see cref="SpecialFile"/>) cannot block the archive.
+        /// Should it have grown since, the walk after the write sees that.
+        /// </summary>
         public static ExactFile Open(ArchiveItem item) =>
-            new(new FileStream(item.Source!, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16), item);
+            new(item.Size == 0 ? null : new FileStream(item.Source!, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16), item);
 
         public override bool CanRead => true;
         public override bool CanSeek => true;
@@ -709,7 +722,7 @@ internal static class ProjectArchive
                 return 0;
             }
 
-            var read = inner.Read(buffer[..wanted]);
+            var read = inner!.Read(buffer[..wanted]);
             if (read == 0)
             {
                 throw new IOException($"{item.Source} got shorter while it was being archived.");
@@ -723,7 +736,7 @@ internal static class ProjectArchive
         /// <summary>The SHA-256 of what was read. Throws when the file has more in it than the walk saw.</summary>
         public string Finish()
         {
-            if (_position != item.Size || inner.ReadByte() != -1)
+            if (_position != item.Size || (inner is not null && inner.ReadByte() != -1))
             {
                 throw new IOException($"{item.Source} changed size while it was being archived.");
             }
@@ -755,7 +768,7 @@ internal static class ProjectArchive
         {
             if (disposing)
             {
-                inner.Dispose();
+                inner?.Dispose();
                 _hash.Dispose();
             }
 

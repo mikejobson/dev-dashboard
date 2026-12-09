@@ -75,4 +75,13 @@ What keeps this safe:
   linked, unlocked worktree of that repo, on a branch. Git runs with an argument list, no shell.
 - **Bound, once, and short-lived.** An agent only receives actions for the machine its key is bound
   to. Each action is handed out once and never retried, and expires if not picked up in 10 minutes.
+- **Not cut off part-way (0.9.0).** Git killed in the middle of a write can leave a half-updated working
+  tree, a half-removed worktree or a stale `index.lock`. So the local commands that change a repository
+  (a fast-forward, `worktree remove`, `branch -d`, `worktree prune`, `stash drop`) get
+  `Agent:Actions:WriteTimeoutSeconds` (900) instead of the 30-second read timeout, and when the agent is
+  stopped while one runs it waits up to 15 seconds for it to finish. If one still has to be stopped,
+  macOS and Linux send it SIGTERM first, so git removes its lock files, and the result names any
+  `index.lock` left behind: check the repo with `git status`, then delete that file. (On Linux, systemd
+  sends SIGTERM to git along with the agent when the service is stopped; on Windows, stopping the
+  scheduled task ends the agent at once. Neither leaves any room for the wait.)
 

@@ -33,6 +33,9 @@ public sealed class ProjectActions(
 
     private TimeSpan Local => TimeSpan.FromSeconds(options.CurrentValue.GitTimeoutSeconds);
 
+    /// <summary>For the local commands that change the repository: never shorter than the read timeout.</summary>
+    private TimeSpan Write => TimeSpan.FromSeconds(Math.Max(options.CurrentValue.GitTimeoutSeconds, options.CurrentValue.Actions.WriteTimeoutSeconds));
+
     private TimeSpan Network => TimeSpan.FromSeconds(Math.Max(10, options.CurrentValue.Actions.NetworkTimeoutSeconds));
 
     public Task<ActionOutcome> RunAsync(AgentAction action, Stopwatch stopwatch, CancellationToken ct) => action.Kind switch
@@ -75,7 +78,7 @@ public sealed class ProjectActions(
         var remotes = RemoteListParser.Parse((await git.RunAsync(path, ["remote", "-v"], Local, ct).ConfigureAwait(false)).StdOut);
         if (remotes.Count > 0)
         {
-            var fetch = await git.ExecuteAsync(path, [.. Prefix, "fetch", "--all", "--prune", "--quiet"], Network, ct).ConfigureAwait(false);
+            var fetch = await git.ExecuteAsync(path, [.. Prefix, "fetch", "--all", "--prune", "--quiet"], Network, ct, write: true).ConfigureAwait(false);
             if (!fetch.Ok)
             {
                 return Refuse(stopwatch, $"could not fetch, so there is no telling what the remote has now: {Output(fetch)}. Nothing was removed.");
@@ -121,7 +124,7 @@ public sealed class ProjectActions(
         if (main is not null)
         {
             logger.LogInformation("Removing linked worktree {Path} of {Main}", path, main);
-            var removed = await git.ExecuteAsync(main, [.. Prefix, "worktree", "remove", "--", path], Local, ct).ConfigureAwait(false);
+            var removed = await git.ExecuteAsync(main, [.. Prefix, "worktree", "remove", "--", path], Write, ct, write: true).ConfigureAwait(false);
             logger.LogInformation("git worktree remove {Path} {Outcome} (exit {Exit})", path, removed.Ok ? "succeeded" : "failed", removed.ExitCode);
             var text = removed.Ok ? $"Removed the linked worktree {path} with git worktree remove. Its branch is still in {main}." : Output(removed);
             return new ActionOutcome(removed.Ok, removed.ExitCode, AgentActions.Truncate(text), [main, path], stopwatch.ElapsedMilliseconds);
@@ -151,7 +154,7 @@ public sealed class ProjectActions(
         var timeout = TimeSpan.FromSeconds(Math.Max(30, options.CurrentValue.Actions.CloneTimeoutSeconds));
 
         logger.LogInformation("Running action: {Command}", AgentActions.CommandLine(action));
-        var result = await git.ExecuteAsync(parent, [.. Prefix, "clone", .. origin, "--", action.Url!, path], timeout, ct).ConfigureAwait(false);
+        var result = await git.ExecuteAsync(parent, [.. Prefix, "clone", .. origin, "--", action.Url!, path], timeout, ct, write: true).ConfigureAwait(false);
         logger.LogInformation("Clone into {Path} {Outcome} (exit {Exit})", path, result.Ok ? "succeeded" : "failed", result.ExitCode);
 
         var output = Output(result);
@@ -251,7 +254,7 @@ public sealed class ProjectActions(
     {
         var repo = action.RepoPath!;
         var (remote, branch) = (action.Remote!, action.Branch!);
-        var fetch = await git.ExecuteAsync(repo, [.. Prefix, "fetch", "--prune", "--quiet", "--", remote], Network, ct).ConfigureAwait(false);
+        var fetch = await git.ExecuteAsync(repo, [.. Prefix, "fetch", "--prune", "--quiet", "--", remote], Network, ct, write: true).ConfigureAwait(false);
         if (!fetch.Ok)
         {
             return Refuse(stopwatch, $"could not fetch {remote}: {Output(fetch)}");
@@ -290,7 +293,7 @@ public sealed class ProjectActions(
         if (worktrees.FirstOrDefault(w => w.Branch == branch && !w.Bare && !w.Prunable) is not { } checkedOut)
         {
             logger.LogInformation("Fast-forwarding {Branch} in {Repo} (not checked out)", branch, repo);
-            var moved = await git.ExecuteAsync(repo, [.. Prefix, "fetch", "--quiet", "--", remote, $"refs/heads/{branch}:refs/heads/{branch}"], Network, ct).ConfigureAwait(false);
+            var moved = await git.ExecuteAsync(repo, [.. Prefix, "fetch", "--quiet", "--", remote, $"refs/heads/{branch}:refs/heads/{branch}"], Network, ct, write: true).ConfigureAwait(false);
             return new ActionOutcome(moved.Ok, moved.ExitCode,
                 moved.Ok ? $"Fast-forwarded {branch} by {behind} commit(s) to {remote}/{branch}." : Output(moved), [repo], stopwatch.ElapsedMilliseconds);
         }
@@ -322,7 +325,7 @@ public sealed class ProjectActions(
         }
 
         logger.LogInformation("Fast-forwarding {Branch} in {Tree} (checked out)", branch, tree);
-        var merged = await git.ExecuteAsync(tree, [.. Prefix, "merge", "--ff-only", "@{u}"], Local, ct).ConfigureAwait(false);
+        var merged = await git.ExecuteAsync(tree, [.. Prefix, "merge", "--ff-only", "@{u}"], Write, ct, write: true).ConfigureAwait(false);
         string[] affected = elsewhere ? [repo, tree] : [repo];
         return new ActionOutcome(merged.Ok, merged.ExitCode,
             merged.Ok ? AgentActions.Truncate($"Fast-forwarded {branch} by {behind} commit(s) to {remote}/{branch}.\n{Output(merged)}") : Output(merged), affected, stopwatch.ElapsedMilliseconds);

@@ -382,9 +382,72 @@ public sealed class FreedesktopTrash(string? homeTrash = null, TimeProvider? tim
 }
 
 /// <summary>
+/// The path arithmetic behind <see cref="WindowsRecycleBin"/>'s refusal of a folder with a path too deep for the bin.
+/// Not Windows-only, so every test machine checks it.
+/// </summary>
+internal static class RecycleBinPaths
+{
+    /// <summary>The longest path the shell handles: <c>MAX_PATH</c> less its terminating null.</summary>
+    public const int ShellMaxPath = 259;
+
+    /// <summary>
+    /// Characters a path gains in the bin beyond the drive's root and the folder's own extension: the bin's folder
+    /// (<c>$Recycle.Bin\</c>), a user's SID with room to spare (68; a domain user's is about 46), a separator, and the
+    /// eight-character <c>$Rxxxxxx</c> name the folder is given there. Generous on purpose: too long a guess only refuses.
+    /// </summary>
+    public const int RecycleBinOverhead = 13 + 68 + 1 + 8;
+
+    /// <summary>
+    /// Why a path in the folder would be too long for the shell, now or once in the Recycle Bin, or null when none is.
+    /// A path in the bin is <c>&lt;drive&gt;\$Recycle.Bin\&lt;SID&gt;\$Rxxxxxx&lt;extension&gt;</c> followed by
+    /// its path inside the folder; the shell cannot recycle beyond <see cref="ShellMaxPath"/>, and deletes instead.
+    /// </summary>
+    /// <param name="full">The folder, as a full path.</param>
+    /// <param name="paths">The full path of everything inside it.</param>
+    public static string? TooLong(string full, IEnumerable<string> paths)
+    {
+        // Worked out by hand rather than with Path, so that a Windows path gives the same answer on every test machine.
+        var root = Path.GetPathRoot(full) is { Length: > 0 } drive ? drive.Length : 3;
+        var name = full.TrimEnd('\\', '/');
+        var extension = Path.GetExtension(name[(name.LastIndexOfAny(['\\', '/']) + 1)..]);
+        var inBin = root + RecycleBinOverhead + extension.Length;
+        string? longest = null;
+        foreach (var path in paths.Prepend(full))
+        {
+            if (longest is null || path.Length > longest.Length)
+            {
+                longest = path;
+            }
+        }
+
+        if (longest is null)
+        {
+            return null;
+        }
+
+        if (longest.Length > ShellMaxPath)
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"{longest} is {longest.Length} characters long, more than the {ShellMaxPath} the Windows shell handles, so it cannot be moved to the Recycle Bin safely. Nothing was removed. {Instead}");
+        }
+
+        var recycled = inBin + (longest.Length - full.Length);
+        return recycled > ShellMaxPath
+            ? string.Create(CultureInfo.InvariantCulture,
+                $"{longest} would be about {recycled} characters long in the Recycle Bin, more than the {ShellMaxPath} it can hold, so Windows would delete it for good. Nothing was removed. {Instead}")
+            : null;
+    }
+
+    private const string Instead =
+        "Delete the build output first (node_modules, say), or set Agent:Actions:TrashDirectory to a folder on the same drive, which takes a folder of any depth.";
+}
+
+/// <summary>
 /// Windows: the Recycle Bin, through the shell (<c>SHFileOperation</c> with <c>FOF_ALLOWUNDO</c>), with
-/// no dialogs. The shell deletes outright, without asking, when the Recycle Bin is switched off for a
-/// drive or the folder is bigger than the bin, so both are checked first and removal is refused then.
+/// no dialogs. The shell deletes outright when it cannot recycle: when the Recycle Bin is switched off for a
+/// drive, when the folder is bigger than the bin, and when a path inside would be too long once in the bin
+/// (deep <c>node_modules</c>). It would ask first, but <c>FOF_NOCONFIRMATION</c>, needed because nobody is there
+/// to answer, answers yes. So all three are checked first, and removal is refused then (0.9.0 added the paths).
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class WindowsRecycleBin : ITrash
@@ -413,7 +476,18 @@ public sealed class WindowsRecycleBin : ITrash
             return TrashResult.Failed($"could not tell what kind of drive {full} is on, so nothing was removed.");
         }
 
-        if (WhyNotRecycled(SizeOf(full)) is { } why)
+        var survey = Survey(full);
+        if (survey.Unreadable is { } unreadable)
+        {
+            return TrashResult.Failed($"could not look through all of {full} ({unreadable}), so there is no telling whether Windows could recycle all of it. Nothing was removed.");
+        }
+
+        if (RecycleBinPaths.TooLong(full, survey.Paths) is { } tooLong)
+        {
+            return TrashResult.Failed(tooLong);
+        }
+
+        if (WhyNotRecycled(survey.Bytes) is { } why)
         {
             return TrashResult.Failed(why);
         }
@@ -473,17 +547,21 @@ public sealed class WindowsRecycleBin : ITrash
         return null;
     }
 
-    private static long SizeOf(string path)
+    /// <summary>Everything in the folder (links not followed): total size, every path, and the first folder that could not be read.</summary>
+    private static (long Bytes, List<string> Paths, string? Unreadable) Survey(string path)
     {
         long total = 0;
+        var paths = new List<string>();
         var stack = new Stack<string>();
         stack.Push(path);
         while (stack.Count > 0)
         {
+            var dir = stack.Pop();
             try
             {
-                foreach (var child in new DirectoryInfo(stack.Pop()).EnumerateFileSystemInfos())
+                foreach (var child in new DirectoryInfo(dir).EnumerateFileSystemInfos())
                 {
+                    paths.Add(child.FullName);
                     if ((child.Attributes & FileAttributes.ReparsePoint) != 0)
                     {
                         continue;
@@ -501,11 +579,12 @@ public sealed class WindowsRecycleBin : ITrash
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Counted as nothing: the shell reports its own failure for a folder it cannot read.
+                // What cannot be read cannot be measured: the shell might have to delete it, and nobody could tell.
+                return (total, paths, $"{dir}: {ex.Message}");
             }
         }
 
-        return total;
+        return (total, paths, null);
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

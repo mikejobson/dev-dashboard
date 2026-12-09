@@ -9,6 +9,25 @@ The agent and the hub share one version number. Agents update themselves (see
 
 ## Unreleased
 
+Agent action safety (agent and hub):
+- Local git commands that change a repository (a fast-forward, removing a worktree, deleting branches,
+  pruning worktrees, dropping a stash) get their own timeout, `Agent:Actions:WriteTimeoutSeconds`
+  (900 seconds), instead of the 30-second read timeout that could kill git part-way through a large
+  checkout. When the agent is stopped during one, it waits up to 15 seconds for it to finish; if git
+  still has to be stopped, macOS and Linux ask it to stop first so it removes its lock files, and the
+  result names any `index.lock` left behind.
+- An archive that was written and checked is kept when the folder cannot then be moved to the trash.
+  The action reports "archived, folder not removed", and the hub lists the archive so it can be
+  restored. Before, the archive was deleted.
+- Archiving a project that contains a socket or a named pipe (git's fsmonitor socket, a dev server's)
+  no longer fails or hangs the agent: they are left out and listed as skipped in the manifest.
+- On Windows, removing or archiving a project is refused when a path in it is too long for the Recycle
+  Bin (a deep `node_modules`): Windows would have deleted it for good. Delete the build output first,
+  or set `Agent:Actions:TrashDirectory`.
+- Git and toolchain commands no longer hang the scan when a program they started (a credential helper
+  daemon, an ssh connection kept open) holds their output open after they exit: the agent stops reading
+  after 5 seconds and logs it.
+
 ## 0.8.4 (2026-12-08)
 
 Fixes from a full review: places the dashboard could lead to lost work, scans that failed under

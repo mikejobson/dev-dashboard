@@ -51,6 +51,12 @@ never deleted: the macOS Trash, the Windows Recycle Bin, or the freedesktop tras
 (`~/.local/share/Trash`, with a `.trashinfo` so your desktop can restore it). If the folder cannot be
 moved to the trash, the removal fails and the folder stays; there is no fallback to deleting.
 
+On Windows the shell deletes a folder for good when it cannot recycle it, and with no one there to
+answer its question it does so without asking. So the agent refuses, before anything is moved, when
+the Recycle Bin is switched off for a drive, when the folder is bigger than the bin, and (0.9.0) when
+any path in it is too long for the bin: a deep `node_modules` is the usual case. Delete the build
+output first, or set a `TrashDirectory` (below), which takes a folder of any depth.
+
 On macOS the agent asks the system's own `/usr/bin/trash` first (it ships with recent macOS), so the
 folder shows up in the Trash with Finder's **Put Back**. On a Mac without that tool, or if it fails
 and the folder is still where it was, the agent renames the folder into `~/.Trash` itself: it is in
@@ -104,8 +110,14 @@ uncommitted, untracked and ignored files. Regenerable build output (`node_module
 `.venv`…) is left out unless you tick the box. Symbolic links are stored as links and never
 followed. The agent reads the archive back and checks every entry, checks nothing in the folder
 changed meanwhile, writes `<name>-<stamp>.json` beside it (SHA-256, file count, remotes, branches,
-HEAD), and only then moves the folder to the trash. If any step fails, the archive is deleted and
-the folder is left alone. The Removed list then has **Restore**, which unpacks it, after checking
+HEAD), and only then moves the folder to the trash. If a step before the manifest fails, the archive
+is deleted and the folder is left alone. If only the last step fails (the folder cannot be moved to
+the trash), the checked archive is kept (0.9.0): the action is reported as failed, "archived, folder not
+removed", the archive appears in the Removed list beside the folder, which is still where it was, and
+you can remove the folder yourself once you have looked at it. (A hub older than 0.9.0 does not list
+such an archive; the action's output still names it.) Sockets, named pipes and devices in the folder
+(git's fsmonitor socket, a dev server's) are not content: they are left out and listed as skipped in
+the manifest. The Removed list has **Restore**, which unpacks an archive, after checking
 the checksum, into the old folder or any free folder in a scan root.
 
 `Agent:Archive:TimeoutMinutes` (180) bounds one archive or restore; `Hub:Actions:ArchiveLeaseMinutes`

@@ -43,6 +43,7 @@ public static class MachineInfoProvider
             // One switch for all of them today; separate flags so the hub never has to guess from a version number.
             AcceptsRemoveProject = options.Actions.Enabled,
             AcceptsClone = options.Actions.Enabled,
+            AcceptsCloneHere = options.Actions.Enabled, // 0.9.0: a URL from a host and owner this machine already has a repo from
             AcceptsCleanBuildDirs = options.Actions.Enabled,
             AcceptsPull = options.Actions.Enabled,
             AcceptsCleanCache = options.Actions.Enabled && options.Disk.Enabled,

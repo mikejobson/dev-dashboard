@@ -45,6 +45,10 @@ Scan cost and agent health:
   `git for-each-ref` instead of up to seven git calls. T3 Code is asked about a repository it says is
   in no project once an hour instead of every scan (`Agent:T3:NoProjectRecheckMinutes`), and thread
   details are read two at a time.
+- On macOS the agent's service is installed at launchd's standard priority instead of `Background`,
+  which had slowed it and every git it started about five times (scans of 12 seconds took minutes,
+  and git timed out on a busy machine). An update does not rewrite the service definition: run
+  `devdash-agent install` once on each Mac installed before 0.9.0.
 
 Hub UI (PLAN.md §30):
 - Forgetting a machine or a removed project, and revoking an agent key or an MCP token, now ask first
@@ -83,8 +87,10 @@ Local, across machines:
 - A machine that has not reported recently says "offline · seen 3d ago" in its column header and its
   column is muted; its data is labelled as old wherever it is compared.
 - **Clone here** in a blank cell clones a hosted repo onto that machine from the URL another machine
-  uses, into its first scan root (the folder can be changed). It needs an agent that takes clones of
-  repos other machines have; older agents show the button disabled with "update the agent".
+  uses, into its first scan root (the folder can be changed). The agent takes the clone only from a
+  host and owner it already has a repo from (another repo of an organisation that machine already
+  works with), over https or ssh; anything else is refused and has to be cloned by hand. Agents before
+  0.9.0 show the button disabled with "update the agent".
 - **Bring up to date** in each machine's column header fast-forwards every repo there whose
   checked-out branch is behind, after a list to untick from, and shows each repo's progress and
   result as the agent works through them one at a time.

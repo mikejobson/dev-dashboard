@@ -221,8 +221,9 @@ public sealed record MachineInfo
     /// <summary>
     /// True when this agent will run a Clone of a hosted repo that another machine reports, into a free
     /// folder it scans (the Local page's "Clone here"), not only a URL one of its own repositories or its
-    /// removal log already has. Null from agents through 0.8.x, which clone only URLs they know: the hub then
-    /// offers "Clone here" only where the machine's own scan already has that URL as a remote.
+    /// removal log already has: it also takes an https or ssh URL on the same host and under the same owner
+    /// as a repository it scans. Null from agents through 0.8.x, which clone only URLs they know: the hub
+    /// then offers "Clone here" only where the machine's own scan already has that URL as a remote.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? AcceptsCloneHere { get; init; }

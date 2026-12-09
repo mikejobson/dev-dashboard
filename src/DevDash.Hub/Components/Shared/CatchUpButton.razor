@@ -1,6 +1,6 @@
 @* "Bring up to date" for one machine (PLAN §31): every repo there whose checked-out branch can be
    fast-forwarded to its upstream, as a list to untick from, then the same single fast-forward pulls the
-   per-repo Pull buttons queue, one after another. The confirmation follows ActionButton's dialog. *@
+   per-repo Pull buttons queue, one after another. The confirmation is the shared Modal, like ActionButton's. *@
 @inject ActionBoard Board
 @inject CatchUpBoard Batches
 @inject IOptionsMonitor<HubOptions> Options
@@ -23,12 +23,10 @@
     @if (_open)
     {
         var machine = Machine.Machine.Hostname;
-        <div class="modal-backdrop" @onclick="Close">
-            <div class="modal xm-modal" role="dialog" aria-modal="true" aria-label="Bring @machine up to date" @onclick:stopPropagation="true">
+        <Modal Title="@(Batch is null ? $"Bring {machine} up to date?" : $"Bringing {machine} up to date")" Class="xm-modal" OnClose="Close">
                 @if (Batch is { } running)
                 {
                     var progress = Batches.Progress(running);
-                    <h3>Bringing @machine up to date</h3>
                     <p class="xm-summary">@CatchUpBoard.Summary(progress).</p>
                     @if (progress.Any(p => p.Pending))
                     {
@@ -57,7 +55,6 @@
                 }
                 else
                 {
-                    <h3>Bring @machine up to date?</h3>
                     @if (Plan.Items.Count > 0)
                     {
                         <p>Fast-forwards the checked-out branch of each ticked repo to its upstream, with the same pull its own Pull button queues. Nothing is merged, rebased or forced: the agent fetches, checks each one again, and refuses anything that is no longer a plain fast-forward into a clean working tree.</p>
@@ -105,8 +102,7 @@
                         }
                     </div>
                 }
-            </div>
-        </div>
+        </Modal>
     }
 </span>
 

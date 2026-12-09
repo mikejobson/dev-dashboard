@@ -315,7 +315,7 @@ public class CrossMachineTests
     [Fact]
     public void Clone_here_proposes_the_first_scan_root_and_the_folder_name_other_machines_use()
     {
-        var beta = View(Machine("beta", cloneHere: true), roots: ["/Users/me/code", "/Users/me/other"]);
+        var beta = View(Machine("beta", cloneHere: true), roots: ["/Users/me/code", "/Users/me/other"], entries: OtherRepo("git@github.com:acme/other.git"));
         var alpha = View(Machine("alpha"), entries: Entry("/dev/widget-main", Git()));
         var row = Repo("widget", alpha, alpha.Snapshot.Entries[0]);
 
@@ -329,6 +329,51 @@ public class CrossMachineTests
         // The machine that has it, and a repo with no hosted remote, get no offer.
         Assert.Null(CloneHere.Offer(row, alpha, [alpha, beta]));
         Assert.Null(CloneHere.Offer(row with { Key = "local:alpha:/dev/widget-main" }, beta, [alpha, beta]));
+    }
+
+    /// <summary>Another repo on a machine: what makes its agent take a clone from that repo's host and owner.</summary>
+    private static DevEntry OtherRepo(string url, string normalized = "github.com/acme/other") =>
+        Entry("/dev/other", Git(url: url, commonDir: "/dev/other/.git") with { Remotes = [new RemoteInfo { Name = "origin", Url = url, Normalized = normalized }] });
+
+    [Fact]
+    public void Clone_here_needs_a_repo_from_the_same_host_and_owner_on_the_machine()
+    {
+        var alpha = View(Machine("alpha"), entries: Entry("/dev/widget", Git()));
+        var row = Repo("widget", alpha, alpha.Snapshot.Entries[0]);
+
+        // An agent that takes Clone here, with nothing from that owner: the hub does not queue what it would refuse.
+        var empty = View(Machine("beta", cloneHere: true));
+        var none = CloneHere.Offer(row, empty, [alpha, empty])!;
+        Assert.Contains("it has none from github.com/acme", none.Blocked);
+        Assert.Contains("has none from github.com/acme", CloneHere.Refusal(empty, AgentAction.CloneInto("/dev/widget", Url), [alpha, empty]));
+
+        var stranger = View(Machine("beta", cloneHere: true), entries: OtherRepo("https://github.com/someone-else/other.git", "github.com/someone-else/other"));
+        Assert.Contains("it has none from github.com/acme", CloneHere.Offer(row, stranger, [alpha, stranger])!.Blocked);
+
+        // One repo of that owner there, over either transport, is enough.
+        foreach (var url in new[] { "https://github.com/Acme/other.git", "git@github.com:acme/other.git" })
+        {
+            var beta = View(Machine("beta", cloneHere: true), entries: OtherRepo(url));
+            var offer = CloneHere.Offer(row, beta, [alpha, beta])!;
+            Assert.Null(offer.Blocked);
+            Assert.False(offer.AgentKnowsUrl);
+            Assert.Null(CloneHere.Refusal(beta, AgentAction.CloneInto("/dev/widget", Url), [alpha, beta]));
+        }
+
+        // An agent before 0.9.0 with that same repo still refuses a URL it does not have.
+        var old = View(Machine("beta"), entries: OtherRepo("https://github.com/acme/other.git"));
+        Assert.Contains("Update the agent", CloneHere.Offer(row, old, [alpha, old])!.Blocked);
+    }
+
+    [Fact]
+    public void Clone_here_is_not_offered_over_plain_http()
+    {
+        const string http = "http://git.example.com/acme/widget.git";
+        var alpha = View(Machine("alpha"), entries: Entry("/dev/widget", Git(url: http) with { Remotes = [new RemoteInfo { Name = "origin", Url = http, Normalized = "git.example.com/acme/widget" }] }));
+        var row = Repo("widget", alpha, alpha.Snapshot.Entries[0]) with { Key = "git.example.com/acme/widget" };
+        var beta = View(Machine("beta", cloneHere: true), entries: OtherRepo("http://git.example.com/acme/other.git", "git.example.com/acme/other"));
+
+        Assert.Contains("only clones over https or ssh", CloneHere.Offer(row, beta, [alpha, beta])!.Blocked);
     }
 
     [Fact]

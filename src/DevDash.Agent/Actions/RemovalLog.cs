@@ -92,12 +92,24 @@ public sealed class RemovalLog
 public sealed class KnownRemotes
 {
     private volatile HashSet<string> _urls = new(StringComparer.Ordinal);
+    private volatile HashSet<string> _owners = new(StringComparer.Ordinal);
 
-    public void Update(MachineSnapshot snapshot) =>
-        _urls = DevDash.Core.RepoIdentity.Flatten(snapshot.Entries)
+    public void Update(MachineSnapshot snapshot)
+    {
+        var urls = DevDash.Core.RepoIdentity.Flatten(snapshot.Entries)
             .SelectMany(e => e.Git?.Remotes ?? [])
             .Select(r => r.Url)
             .ToHashSet(StringComparer.Ordinal);
+        _owners = DevDash.Core.Git.CloneSources.Owners(urls);
+        _urls = urls;
+    }
 
     public bool Contains(string url) => _urls.Contains(url);
+
+    /// <summary>
+    /// True for a hosted https or ssh URL on a host and under an owner that a repository in the last scan
+    /// comes from (<see cref="DevDash.Core.Git.CloneSources"/>): another repository of an owner this machine
+    /// already works with. What "Clone here" needs, since a machine without the repo cannot have its URL.
+    /// </summary>
+    public bool HasOwnerOf(string url) => DevDash.Core.Git.CloneSources.Owner(url) is { } owner && _owners.Contains(owner);
 }

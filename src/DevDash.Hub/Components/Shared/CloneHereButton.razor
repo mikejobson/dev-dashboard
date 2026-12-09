@@ -1,5 +1,5 @@
 @* "Clone here" in a blank cell of the Local page (PLAN §31): a hosted repo another machine has, cloned
-   onto this one. The confirmation follows ActionButton's dialog; the folder can be changed before
+   onto this one. The confirmation is the shared Modal, like ActionButton's; the folder can be changed before
    confirming, and is checked against the machine's last report as it is typed. Only the typed Clone
    action is ever sent, and the hub and the agent each check it again. *@
 @inject ActionBoard Board
@@ -17,9 +17,7 @@
     {
         var machine = Offer.Machine.Machine.Hostname;
         var action = Offer.ActionFor(_path.Trim());
-        <div class="modal-backdrop" @onclick="Cancel">
-            <div class="modal" role="dialog" aria-modal="true" aria-label="Clone @Offer.Name onto @machine?" @onclick:stopPropagation="true">
-                <h3>Clone @Offer.Name onto @machine?</h3>
+        <Modal Title="@($"Clone {Offer.Name} onto {machine}?")" OnClose="Cancel">
                 <dl class="kv">
                     <dt>Machine</dt>
                     <dd>@machine <span class="muted mono">@Offer.Machine.MachineId</span></dd>
@@ -50,8 +48,7 @@
                     <button type="button" @onclick="Cancel">Cancel</button>
                     <button type="button" class="primary" disabled="@(_busy || PathProblem is not null)" @onclick="ConfirmAsync">Clone onto @machine</button>
                 </div>
-            </div>
-        </div>
+        </Modal>
     }
 </span>
 

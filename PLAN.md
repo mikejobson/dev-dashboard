@@ -1861,9 +1861,13 @@ a first scan. Agent health on the Machines page will show the real figures.
   probe was not measured; Agent health now times it).
 - **Running T3 alongside the git pass.** Both compete for the same throttled cores, and T3's own server
   was the bottleneck for `thread show`.
-- **Changing `ProcessType`.** The service definition is outside this change. `Adaptive` (or no
-  `ProcessType`) would let launchd raise the agent when it matters, and is the single largest lever; it
-  trades scan speed against the user's foreground work, so it is the maintainer's call.
+- **Changing `ProcessType`** was left out of the measured work and decided at the merge: 0.9.0 installs
+  the launchd job as `Standard` (launchd's default, with its light limits) instead of `Background`.
+  `Adaptive` was not the answer: it moves a job between Background and Interactive on XPC activity,
+  and the agent has none. The trade is scan speed against the user's foreground work; twelve seconds
+  of git every few minutes was judged the better side of it than stale data and timeouts. An update
+  does not rewrite the plist, so a Mac installed before 0.9.0 keeps `Background` until
+  `devdash-agent install` is run there again.
 - **Fewer entries at once when commands are slow.** The retry covers the timeouts without slowing
   every scan; Agent health will show whether more is needed.
 
@@ -2000,15 +2004,21 @@ else the repo's name; editable in the dialog and checked as typed. Queueing goes
 `ActionQueue.QueueAsync`. Its `CloneRefusalAsync` keeps the tombstone path of §15 unchanged; with no
 tombstone it now asks `CloneHere.Refusal`: the URL is a hosted remote another machine reports now; the
 target has no copy of that repo; nothing is reported at the folder; the folder is inside a scan root;
-and the target's agent will take the URL. That last rule is the one that matters today. The agent's
-own check (`ActionValidator.CloneRefusal`, not changed here) accepts only a URL in its removal log for
-that folder or a remote of a repository in its last scan (`KnownRemotes`). So the hub offers an enabled
-button only where the target's scan already has the URL, or where the agent reports the new optional
-`MachineInfo.AcceptsCloneHere`. No agent sets that field yet: the agent-side rule (which hosted URLs an
-agent should take from the hub, and whether that needs its own switch) belongs to the agent-actions
-work and is left to it. Until then the button is disabled with "update the agent", and the hub never
-sends a clone the agent would refuse. §15's property, that the hub cannot make an agent clone an
-arbitrary URL, holds on both sides.
+and the target's agent will take the URL. That last rule is the one that matters. Through 0.8.x the
+agent's own check (`ActionValidator.CloneRefusal`) accepted only a URL in its removal log for that
+folder or a remote of a repository in its last scan (`KnownRemotes`), and a machine without the repo
+almost never has its URL. From 0.9.0 the agent also takes a URL from a **host and owner it already has
+a repository from** (`DevDash.Core.Git.CloneSources`): the URL must be https, ssh or the `git@host:path`
+form, with no space, no `..` and nothing that reads as an option, and its `host/owner` (everything
+before the repository's own name, so `dev.azure.com/org/project` or a GitLab subgroup in full) must
+equal that of a remote in the agent's last scan, compared without case. It reports that as
+`MachineInfo.AcceptsCloneHere`, set whenever actions are on: no separate switch, since actions are
+already opt-in per agent and the rule only reaches owners the machine's user chose to work with
+there. The hub applies the same function, so it never sends a clone the agent would refuse: an older
+agent shows "update the agent", and a 0.9.0 agent with no repo from that owner says to clone one from
+it by hand first. §15's property, that the hub cannot make an agent clone an arbitrary URL, holds on
+both sides: a hub that was taken over could at most have a machine clone another repository of an
+owner it already uses, into a new folder, with hooks off and nothing run from it.
 
 **Bring up to date** (`CatchUp`, `CatchUpBoard`, `CatchUpButton`). For one machine: each working tree
 whose checked-out branch is behind. It is offered when `SyncOffers` (the per-repo Pull buttons' own
@@ -2046,20 +2056,20 @@ above the table carries the offline state and Bring up to date.
 `SnapshotSchema.Version` stays 1; no database changes. 0.8.4 agents work unchanged: they send neither
 field, get no chips, and see Clone here disabled with "update the agent".
 
-**Confirmation dialogs** follow `ActionButton`'s markup inside the two new components; the shared modal
-from the UI work replaces them at merge.
+**Confirmation dialogs.** Both new components use the shared `Modal` of §30 (moved onto it at the
+merge), so Escape, the focus trap and the backdrop rule are the same as everywhere else.
 
 **Tests.** `CrossMachineTests` (table-driven: level, same branch different commit, different
 branches, one behind, both equally behind, detached against a branch and at the same commit, a linked
 worktree, an offline machine, a stale entry, one machine only, two folders on one machine; the
 single-copy verdict; the catch-up plan's items and every skip reason, a worktree's branch, an offline
-machine; the clone offer, Windows paths, an agent that does not know the URL, folder checks; the
-chips). `CrossMachinePageTests` (the page through `HubFactory` with a pinned clock: the sentences,
+machine; the clone offer, Windows paths, an agent that does not know the URL, the host-and-owner
+rule, plain http, folder checks; the chips). `CloneSourcesTests` (what has an owner and what does not)
+and `ProjectActionTests` (the agent's validator takes a same-owner URL and refuses the rest). `CrossMachinePageTests` (the page through `HubFactory` with a pinned clock: the sentences,
 both filters, the address round trip, the offline column, where Clone here is offered, every hub
 refusal and the queued clone, a batch with a refusal running one at a time to done and failed, the
 in-progress chips on Local and the repo page). `InProgressTests` (agent: each marker, the lock time, a
 real unfinished merge through `RepoScanner` and its worktree without one).
 
-**Not done.** The agent side of Clone here (above). A batch survives neither a reload nor a second
-tab. Pull buttons on the repo page do not yet look at `InProgress` (the agent's own dirty check
+**Not done.** A batch survives neither a reload nor a second tab. Pull buttons on the repo page do not yet look at `InProgress` (the agent's own dirty check
 catches a merge with changes; a bisect or a stale lock would reach git and fail there).

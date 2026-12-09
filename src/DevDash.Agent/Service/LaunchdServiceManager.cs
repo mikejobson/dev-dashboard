@@ -29,7 +29,9 @@ public sealed class LaunchdServiceManager(ServiceEnvironment environment) : ISer
                 Key("KeepAlive"), new XElement("true"),
                 // Wait between restarts if the agent keeps exiting, rather than spinning.
                 Key("ThrottleInterval"), new XElement("integer", 30),
-                Key("ProcessType"), Str("Background"),
+                // Standard, launchd's default with its light limits. Background (through 0.8.x) throttled the agent and
+                // every git it started about five times over: scans of 12 s took minutes and git timed out (PLAN §29).
+                Key("ProcessType"), Str("Standard"),
                 Key("WorkingDirectory"), Str(environment.HomeDirectory),
                 // The agent writes its own rolling log; these only catch what happens before logging starts.
                 Key("StandardOutPath"), Str(environment.Join(environment.LogDirectory, "launchd.out.log")),

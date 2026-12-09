@@ -1,5 +1,6 @@
 using DevDash.Contracts;
 using DevDash.Core;
+using DevDash.Core.Git;
 
 namespace DevDash.Hub.Services;
 
@@ -41,8 +42,10 @@ public static class CloneHere
             return null;
         }
 
+        // A URL the machine already has first; then one its agent's own rule takes (https or ssh, from an owner it has a repo from).
         var known = KnownUrls(target);
         var remote = candidates.FirstOrDefault(r => known.Contains(r.Url))
+            ?? candidates.FirstOrDefault(r => CloneSources.SameOwnerAsAny(r.Url, known))
             ?? candidates.FirstOrDefault(r => r.Name == "origin")
             ?? candidates[0];
         var agentKnows = known.Contains(remote.Url);
@@ -57,7 +60,7 @@ public static class CloneHere
         else
         {
             path = Join(target.Snapshot.Roots[0], folder);
-            blocked = PathProblem(target, path) ?? UrlProblem(target, agentKnows);
+            blocked = PathProblem(target, path) ?? UrlProblem(target, remote.Url);
         }
 
         return new CloneHereOffer(target, row.Key, row.Name, remote, path, agentKnows, blocked);
@@ -92,7 +95,7 @@ public static class CloneHere
             return $"Nothing was removed from {path} on {host}, and {host} already has {key} at {existing.Path}.";
         }
 
-        return PathProblem(machine, path) ?? UrlProblem(machine, KnownUrls(machine).Contains(url));
+        return PathProblem(machine, path) ?? UrlProblem(machine, url);
     }
 
     /// <summary>Why a clone cannot go into <paramref name="path"/> on that machine, as far as the hub can tell. Null when it can.</summary>
@@ -114,11 +117,34 @@ public static class CloneHere
             : $"{path} is not inside a folder {host} scans ({string.Join(", ", machine.Snapshot.Roots)}).";
     }
 
-    /// <summary>Why the machine's agent would refuse the URL, or null when it will take it.</summary>
-    private static string? UrlProblem(MachineView machine, bool agentKnowsUrl) =>
-        agentKnowsUrl || machine.Machine.AcceptsCloneHere == true
+    /// <summary>
+    /// Why the machine's agent would refuse the URL, or null when it will take it: a URL one of its own
+    /// repos has, or, from 0.9.0 (<c>AcceptsCloneHere</c>), an https or ssh URL on a host and under an owner
+    /// one of its repos comes from (<see cref="CloneSources"/>, the rule the agent applies itself).
+    /// </summary>
+    private static string? UrlProblem(MachineView machine, string url)
+    {
+        var known = KnownUrls(machine);
+        if (known.Contains(url))
+        {
+            return null;
+        }
+
+        var host = machine.Machine.Hostname;
+        if (machine.Machine.AcceptsCloneHere != true)
+        {
+            return $"The agent on {host} only clones a URL one of its own repos already uses, so it would refuse this one. Update the agent to one that takes clones of repos your other machines have.";
+        }
+
+        if (CloneSources.Owner(url) is not { } owner)
+        {
+            return $"The agent on {host} only clones over https or ssh from a hosted remote, and {url} is not one. Clone it there by hand.";
+        }
+
+        return CloneSources.Owners(known).Contains(owner)
             ? null
-            : $"The agent on {machine.Machine.Hostname} only clones a URL one of its own repos already uses, so it would refuse this one. Update the agent to one that takes clones of repos your other machines have.";
+            : $"The agent on {host} only clones from a host and owner it already has a repo from, and it has none from {owner}. Clone one repo from {owner} there by hand, and the rest can be cloned from here.";
+    }
 
     /// <summary>Remotes the other machines report for the repo now, most used first: <c>origin</c>'s before others.</summary>
     private static List<RemoteInfo> RemotesFor(string key, IEnumerable<MachineView> machines) =>

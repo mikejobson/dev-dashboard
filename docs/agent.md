@@ -169,9 +169,12 @@ What to expect:
 
 - Most of a scan is `git status` in each working tree, and T3 Code's `thread list` for each repository
   that has a T3 project. A repository with many files, or one with many worktrees, costs the most.
-- On macOS the installed agent runs as a background process (launchd's `ProcessType` `Background`),
-  so it gives way to whatever you are doing. On a busy machine its scans take several times longer
-  than the same `scan --dry-run` in a terminal: that is the price of not slowing you down.
+- On macOS the agent installed by 0.9.0 or later runs at launchd's standard priority. Through 0.8.x it
+  was installed as a `Background` job, which slowed it and every git it started about five times: scans
+  that take 12 seconds in a terminal took minutes, and git timed out on a busy machine. An update does
+  not rewrite the service definition, so run `devdash-agent install` once on each Mac that was
+  installed before 0.9.0 (it keeps your saved settings). Agent health shows the scan time before and
+  after.
 - When git times out while four entries are scanned at once (`Agent:MaxParallelism`, 4), the entry is
   scanned once more on its own before it is shown stale; Agent health counts these.
 - A repository T3 Code says is in no project is asked about again only once an hour

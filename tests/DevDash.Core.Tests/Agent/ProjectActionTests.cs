@@ -656,6 +656,34 @@ public sealed class ProjectActionTests : IDisposable
     }
 
     [Fact]
+    public async Task A_clone_of_a_url_the_agent_does_not_have_must_come_from_a_host_and_owner_it_already_scans()
+    {
+        // "Clone here" (0.9.0): the machine has no copy of the repo, so it cannot have its URL. It has another repo of the same owner.
+        _known.Update(new MachineSnapshot
+        {
+            Machine = new MachineInfo { MachineId = "m", Hostname = "m" },
+            Entries = [new DevEntry { Root = _dev, Name = "x", Path = Path.Combine(_dev, "x"), Kind = EntryKind.GitRepo, Git = new GitState { Remotes = [new RemoteInfo { Name = "origin", Url = "git@github.com:Acme/other.git" }] } }],
+        });
+        var validator = new ActionValidator(_git, _monitor, _removals, _known);
+        var target = Path.Combine(_dev, "widget-here");
+        Task<string?> Refusal(string url, string? path = null) => validator.RefusalAsync(AgentAction.CloneInto(path ?? target, url), CancellationToken.None);
+
+        Assert.Null(await Refusal("https://github.com/acme/widget.git"));
+        Assert.Null(await Refusal("git@github.com:acme/widget.git"));
+
+        Assert.Contains("does not know that URL", await Refusal("https://github.com/someone-else/widget.git"));
+        Assert.Contains("does not know that URL", await Refusal("https://github.example.com/acme/widget.git"));
+        Assert.Contains("does not know that URL", await Refusal("http://github.com/acme/widget.git"));
+        Assert.Contains("does not know that URL", await Refusal("https://github.com/acme/../someone-else/widget.git"));
+        Assert.Contains("does not know that URL", await Refusal(_origin)); // a local path has no owner
+
+        // The folder rules are the same as for any clone.
+        Assert.Contains("outside this agent's scan roots", await Refusal("https://github.com/acme/widget.git", Path.Combine(_root, "elsewhere")));
+        Assert.Contains("already exists", await Refusal("https://github.com/acme/widget.git", Widget));
+        Assert.False(Directory.Exists(target));
+    }
+
+    [Fact]
     public async Task A_clone_never_goes_over_something_or_outside_the_scan_roots()
     {
         Assert.True((await Run(await RemovalOf(Widget))).Succeeded);

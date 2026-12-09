@@ -33,8 +33,10 @@ remote, on a machine whose agent takes actions, a **Clone here** button proposes
 URL another machine uses into the machine's first scan root plus the repo's folder name. You can
 change the folder in the dialog; it must be inside a folder the machine scans and nothing may be
 there. See [Clone here](actions.md#clone-here-and-bring-up-to-date) for what the hub and the agent check.
-Agents up to 0.8.x clone only a URL one of their own repos already uses, so on those the button is
-disabled and says to update the agent.
+The machine's agent takes the clone only from a host and owner it already has a repo from, so the
+first repo of a new organisation on a machine is cloned by hand; the button says so when that is why
+it is disabled. Agents up to 0.8.x clone only a URL one of their own repos already uses, so on those
+the button is disabled and says to update the agent.
 
 **Bring up to date.** Each machine's column header (on a phone, the list of machines above the table)
 has **Bring up to date (N)**: every repo on that machine whose checked-out branch is behind its

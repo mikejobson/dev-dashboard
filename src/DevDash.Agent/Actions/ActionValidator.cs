@@ -303,7 +303,9 @@ public sealed class ActionValidator(GitRunner git, IOptionsMonitor<AgentOptions>
     /// <summary>
     /// A clone goes into a folder that does not exist, straight under a scan root (or inside a worktree
     /// folder there), and comes from a URL this agent knows itself: one a project it removed from that
-    /// very folder had, or one a repository in its last scan has. The hub cannot name any other.
+    /// very folder had, one a repository in its last scan has, or (0.9.0, "Clone here") a hosted https or
+    /// ssh URL on the same host and under the same owner as a repository in its last scan. The hub cannot
+    /// name any other.
     /// </summary>
     private string? CloneRefusal(AgentAction action)
     {
@@ -313,9 +315,9 @@ public sealed class ActionValidator(GitRunner git, IOptionsMonitor<AgentOptions>
         }
 
         var url = action.Url!;
-        return removals?.Allows(action.RepoPath!, url) == true || knownRemotes?.Contains(url) == true
+        return removals?.Allows(action.RepoPath!, url) == true || knownRemotes?.Contains(url) == true || knownRemotes?.HasOwnerOf(url) == true
             ? null
-            : "This agent does not know that URL: it is not a remote of a project it removed from that folder, nor of a repository it scans. Clone it by hand.";
+            : "This agent does not know that URL: it is not a remote of a project it removed from that folder, nor of a repository it scans, and it scans no repository from the same host and owner. Clone it by hand.";
     }
 
     /// <summary>

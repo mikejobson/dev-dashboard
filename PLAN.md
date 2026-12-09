@@ -1621,3 +1621,158 @@ long-poll tests' wall-clock upper bounds are 20 seconds; the Part Four page test
 **Not done.** The `--no-deps` help text in `AgentCli.cs`/`ServiceCli.cs` still says it stops
 `dotnet list package`, which the agent no longer runs (product code owned by the other branches).
 Screenshots: a marked place in the README.
+
+## 29. Scan cost and agent health (0.9.0)
+
+One Mac (Apple silicon, 32 entries, coding agents writing files all day) took a median 81 s per full scan
+on 0.8.3, 156 to 170 s on 0.8.4, and logged 460 `git … timed out after 30s` in eight days, while
+`git status` in its worst repository takes under a second on an idle machine. Nobody could say which
+repositories or commands cost the time. Part 1 makes it visible; part 2 cuts what the evidence pointed at.
+
+### Part 1: what a scan costs, and what went wrong in it
+
+**Recording.** `ScanCost` (agent, `Scanning/ScanCost.cs`) lives in the scan's async context:
+`MachineScanner.ScanAsync` begins one, each top-level entry begins its own share
+(`ScanCost.BeginEntry`), and `ScanCost.Start(name)` times one call or step. It returns null outside a
+scan, so actions and rescans record nothing. Git is timed by a two-line hook at the top of
+`GitRunner.ExecuteAsync` (the config check before `status` and network commands is included in the
+call it guards); the run, timeout and output code is untouched. T3 Code's CLI is timed in `T3Cli`, and
+the slow non-git steps where they happen: tree walk, README and manifests, toolchain pins, ignored and
+secret file names, changed files' times, `tailscale status`, the archive folder check, dev servers,
+toolchains, the whole T3 enrichment. Calls are added up by command, never by path, ref or id
+(`ScanCost.GitName`: `git log --not --remotes`, `git stash list`; `T3Cli.CostName`: `t3 thread list`).
+Durations come from the scan's `TimeProvider` (`GetTimestamp`), so tests use a stepping clock.
+
+**Snapshot fields** (optional; `SnapshotSchema.Version` stays 1; a 0.8.4 hub ignores them):
+
+- `MachineSnapshot.Health` (`ScanHealth`): the full scan's start and duration, parallelism, git calls
+  and timeouts, entries retried alone, the five slowest top-level entries (`EntryCost`: path, ms, git
+  calls, timeouts) and the five costliest commands (`CommandCost`: name, calls, total, slowest, timed
+  out), and `LastError`/`LastErrorAt`. A handful of rows, about 1 KB. Rescans of one entry keep the
+  last full scan's health.
+- `DevEntry.ScanMs`: each entry's own time. `AgentWorker.SameEntry` ignores it (and its children's),
+  so a rescan whose only difference is timing still pushes nothing.
+- `GitState.Fetch` (`FetchHealth`): last success, last attempt, last error (redacted, two lines, 200
+  characters), `Problem` (`FetchProblems`: authentication, remote-gone, offline, timed-out, refused,
+  other, from git's message), failures in a row, next attempt. Null with auto-fetch off or no remote.
+
+**A failing scan.** A full scan that throws used to be logged and nothing else: the dashboard just went
+stale. Now `MachineScanner.RecordFailure` notes it and returns the last snapshot with the error in its
+health, which the worker pushes; entries and `ScannedAt` are unchanged, so nothing looks fresher than
+it is. With no earlier snapshot nothing is pushed (an empty one would read as every repository gone).
+The error stays in later snapshots; the hub calls it current only while `LastErrorAt` is after the
+health's `ScannedAt`.
+
+**Fetch.** Two bugs kept a failed fetch from being retried for the whole interval. The attempt was
+stamped before the fetch, and `FETCH_HEAD`'s time was the "last fetch": git empties that file at the
+start of every fetch (checked with git 2.56), so a fetch that failed looked like one that had just
+worked, and `GitState.LastFetchAt` said so too. Now `FetchService` keeps per repository (shared `.git`)
+the last success, attempt, failures and error; `FETCH_HEAD` counts only when it lists something; a
+failure is retried after 10 minutes, doubling, never later than the interval (`FetchService.Backoff`);
+a refresh fetches whatever the backoff says; two worktrees never fetch the same repository at once.
+`LastFetchAt` is the agent's last success when it has one. The state is in memory: a restart counts
+afresh.
+
+**Hub.** `AgentHealthView` (pure) turns a machine's snapshot into the rows: the health, entries with
+`StaleSince` or `Error` (stale: shown as last read; unreadable: never read), and failing fetches, one
+per repository (worktrees share them). `Components/Shared/AgentHealth.razor` shows them on the Machines
+page (one inserted line in `Machines.razor`), a machine with something wrong opened. MCP
+`list_machines` gains `health` with the same facts. An agent before 0.9.0 has no `Health`: its stale
+entries are still shown, with "update the agent to see this". No database change: the snapshot is
+stored as JSON already.
+
+### What the timing showed
+
+Measured with the agent built from this branch, `devdash-agent scan --dry-run --no-deps` with `HOME`
+set to a fresh temp folder and the machine's two roots given explicitly (no fetch, no push; T3 Code's
+CLI on `PATH` was found and asked, read-only). A dry run is a fresh process, so every scan measured is
+the first one: commit graphs, heatmaps and squash checks are worked out from nothing, as after an agent
+restart.
+
+- **At normal priority the scan took 17 to 20 s, on 0.8.3 and on 0.8.4 alike.** The installed agent is
+  a launchd job with `ProcessType` `Background`: macOS runs it, and every git it starts, at background
+  priority (efficiency cores, throttled disk). Run with `taskpolicy -b` to match, the same scan took
+  97 to 141 s on 0.8.4 and 130 s on 0.8.3, with load averages of 5 to 19 from the machine's own work.
+  That, not the extra 0.8.4 checks, is most of the gap between a terminal and the service, and why
+  timeouts come in working hours. The 0.8.4 safety passes were cheap: `ls-files -v` 28 calls, 160 ms
+  in all; ignored and secret file names 21 ms; the gitlink check no git call at all.
+- **T3 Code was the largest single cost**: 10 s of the 20 s at normal priority, 42 to 100 s at
+  background priority. One `thread list` per repository (27), about 1.5 s each even at normal priority
+  (the CLI's start-up is 0.2 s; the rest is the query), 16 of which answer "no project". Then up to 30
+  `thread show` calls, one after another.
+- **`git status`**: 28 calls, 41 to 88 s added up at background priority, 11 to 24 s for the largest
+  repository alone. Squash detection (`log --cherry-mark`) 15 to 28 s, all of it cold-start: it is
+  cached per branch and trunk commit.
+- **Process count**: 790 git processes per scan, about 28 per working tree, 7 of them separate reads of
+  the same refs (`for-each-ref` five times, `symbolic-ref`, `rev-parse --verify`).
+- Everything else was small: tree walks 0.4 s (1.4 s background), README and manifests 33 ms, pins
+  2 ms, `tailscale status` 41 ms, dev servers 0.15 s, toolchains 0.2 s (cached for hours).
+
+### Part 2: what changed
+
+- **One ref listing per working tree** (`RefListing`): `for-each-ref` of `refs/heads`, `refs/remotes`
+  and `refs/tags` with every field the old calls printed. The branches (fed to the same
+  `ForEachRefParser` in its own format), tags, remote branches, `origin/HEAD`, the graph's and heatmap's
+  cache keys (byte for byte), the `develop` check and its tip time, and the squash check's trunk commit
+  all come from it. Proof that nothing a verdict depends on changed: each value is a field of a ref in a
+  listing of the same ref store, read once in the same scan instead of up to seven times a few
+  milliseconds apart; nothing is cached across scans. `ScanCostTests` compares each derived value with
+  the call it replaced on a real repository, including annotated tags, a local branch that shadows the
+  remote one (`--short` gives `remotes/origin/main`) and a dangling `origin/HEAD`, which `for-each-ref`
+  leaves out and the scan then asks `symbolic-ref` about, as before. A failed listing fails the
+  repository's scan, as a failed branch listing did. 790 git processes per scan became 593.
+- **Timeouts under load**: an entry where a local git call timed out in the parallel pass is scanned
+  again, alone, after it (`ScanHealth.Retried`). A fetch or `ls-remote` that timed out does not count:
+  that is the network, and the fetch backoff deals with it.
+- **T3 Code**: "no T3 Code project matches" is remembered per repository for an hour on full scans
+  (`Agent:T3:NoProjectRecheckMinutes`, 60; 0 asks every scan); a rescan of one entry, which is what an
+  action or a refresh does, always asks. T3 data feeds no safety verdict (`DevDash.Core` never reads
+  `DevEntry.T3`), so this can be stale without risk. On the measured machine it drops 16 of 27
+  `thread list` calls from every scan after the first. `thread show` runs two at a time: which threads
+  are shown, and so where the 30-show budget goes, is decided in order first, a round at a time, so
+  the result does not depend on which finishes first. Four at a time was tried: on the loaded machine
+  each show then took longer than it saved, and six of thirty hit the 15 s limit.
+
+### Before and after
+
+The same dry run, 0.8.4 and this branch built side by side and run in turn, so both saw the same load
+(load averages in brackets). Every run is a first scan.
+
+| | 0.8.4 | this branch |
+|---|---|---|
+| normal priority | 18.2 s, 16.2 s (27) | 12.3 s, 12.3 s (24 to 28) |
+| background priority | 147 s (6), 101 s (16), 407 s (24) | 85 s (11), 125 s (12), 298 s (33) |
+| git processes | 790 | 588 to 600 |
+
+At normal priority the scan is a third faster and steadier. 0.8.3 took 17 to 20 s there. At
+background priority the runs are dominated by the machine's other work: the same build varies four
+times over from one run to the next. This branch was faster in two of the three pairs. In the third,
+at a load of 33, four `git status` calls timed out in the parallel pass, and those entries were
+scanned again alone and read in full instead of being reported stale. Of the 12.3 s, T3 Code is
+6 s (27 `thread list` and 30 `thread show`), `git status` 3.5 s and `--cherry-mark` 3.7 s. In the
+service, every scan after the first skips the 16 "no project" lists for an hour, and squash checks,
+graphs and heatmaps come from their caches. That should bring a normal-priority scan to about 8 s
+or less, and a background one down in proportion. A dry run cannot show this, because it is always
+a first scan. Agent health on the Machines page will show the real figures.
+
+### Decided against
+
+- **Reusing anything a verdict depends on.** §25's reason stands: status, the index flags, the safety
+  log, stashes, worktrees and submodules are read in every scan. The ref listing is a merge of reads,
+  not a cache.
+- **Sharing repository-wide reads between a repository's worktrees within one scan.** Their refs can
+  move between two worktrees' scans; proving they did not needs the same listing it would save. On the
+  measured machine the 13 worktrees are T3's, outside the roots, so they are listed, not scanned.
+- **A filtered `ls-files`.** git has no filter for skip-worktree, assume-unchanged or gitlinks; and it
+  costs 6 ms a repository, once per index change.
+- **Caching the tree walk, README, manifests, pins, `tailscale status` or the archive probe.** Together
+  well under a second per scan on the measured machine (the archive folder is not set there, so its
+  probe was not measured; Agent health now times it).
+- **Running T3 alongside the git pass.** Both compete for the same throttled cores, and T3's own server
+  was the bottleneck for `thread show`.
+- **Changing `ProcessType`.** The service definition is outside this change. `Adaptive` (or no
+  `ProcessType`) would let launchd raise the agent when it matters, and is the single largest lever; it
+  trades scan speed against the user's foreground work, so it is the maintainer's call.
+- **Fewer entries at once when commands are slow.** The retry covers the timeouts without slowing
+  every scan; Agent health will show whether more is needed.
+

@@ -9,6 +9,24 @@ The agent and the hub share one version number. Agents update themselves (see
 
 ## Unreleased
 
+Scan cost and agent health:
+- The Machines page has an **Agent health** section for each machine: when its last full scan ran and
+  how long it took, the slowest entries, the commands that took the most time, git timeouts, the last
+  scan error, entries shown stale or unreadable and why, and repositories whose fetch is failing. The
+  MCP `list_machines` tool carries the same as `health`. Agents before 0.9.0 send none of it; the page
+  says to update them.
+- A full scan that fails outright is reported on the dashboard ("last scan failed", with the error)
+  instead of the machine's data just going stale.
+- A failed `git fetch` is tried again after 10 minutes, then 20, 40… up to the fetch interval, instead
+  of waiting the whole interval (4 hours). A failed fetch is no longer shown as the time of the last
+  fetch: git empties `FETCH_HEAD` when a fetch starts, and its time was taken for a fetch that worked.
+- An entry whose git calls time out while four entries are scanned at once is scanned again on its
+  own before it is shown stale.
+- Scans start fewer processes: each working tree's branches, tags and remote branches come from one
+  `git for-each-ref` instead of up to seven git calls. T3 Code is asked about a repository it says is
+  in no project once an hour instead of every scan (`Agent:T3:NoProjectRecheckMinutes`), and thread
+  details are read two at a time.
+
 ## 0.8.4 (2026-12-08)
 
 Fixes from a full review: places the dashboard could lead to lost work, scans that failed under

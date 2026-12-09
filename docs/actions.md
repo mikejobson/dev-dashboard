@@ -57,7 +57,7 @@ What keeps this safe:
   | Drop a stash | `git stash drop`, only if the stash is still the commit you were shown. This deletes the stash. |
   | Clean build output | deletes build-output folders inside one repo for good (0.6.0); see [Build output](repos.md#build-output) |
   | Remove a project | moves a safe project to the trash, never deletes it (0.6.0); see [Removing a project](safety.md#removing-a-project-and-cloning-it-back) |
-  | Clone | `git clone` back into a removed project's folder, from a URL the agent already knows (0.6.0) |
+  | Clone | `git clone` back into a removed project's folder (0.6.0), or a repo another machine has into a new folder ("Clone here", 0.9.0), from a URL the agent already knows |
   | Archive a project, restore an archive | packs a project into a verified archive, then moves it to the trash; unpacks one back (0.8.0); see [Archiving](safety.md#archiving-a-project) |
   | Clean a cache | runs that cache's fixed recipe, such as `dotnet nuget locals global-packages --clear`, `npm cache clean --force` or `docker image prune -f`, which delete cached files for good (0.8.0); see [Disk](machines.md#disk) |
   | Stop a dev server | SIGTERM to one listening process in a scanned repo, never SIGKILL (0.8.0); see [Dev servers](machines.md#dev-servers) |
@@ -85,3 +85,27 @@ What keeps this safe:
   sends SIGTERM to git along with the agent when the service is stopped; on Windows, stopping the
   scheduled task ends the agent at once. Neither leaves any room for the wait.)
 
+### Clone here and Bring up to date
+
+Two buttons on the Local page (see [Across machines](repos.md#across-machines)) are built from the
+actions above, with nothing new on the wire.
+
+**Clone here** queues one Clone. Before queueing, the hub checks that the URL is a remote another
+machine reports now for that hosted repo, that the target machine has no copy of the repo, that it
+reports nothing at the folder, and that the folder is inside one of its scan roots. A clone back into
+a removed project's folder keeps its own rules ([Removing a project](safety.md#removing-a-project-and-cloning-it-back)).
+The agent then checks the folder itself (it must not exist, must be where it scans, and its parent
+must not be a repository) and clones only from a URL it knows. Agents up to 0.8.x know a URL only if
+one of their own repositories uses it or they removed a project with it from that folder, so the hub
+never sends them one they would refuse: the button is disabled with "update the agent". An agent
+that reports `AcceptsCloneHere` takes a hosted URL other machines use.
+
+**Bring up to date** queues the same fast-forward pull each repo's own Pull button queues, one action
+per ticked repo, each checked by the hub as if it were clicked alone and recorded with who asked. It
+offers only what the Pull button would offer enabled (upstream of the same name, behind and not
+ahead, a clean working tree), and never a repo whose last scan failed, one mid-merge or rebase, one
+with a stale `index.lock`, or anything on an offline machine. The agent fetches and checks each again
+before it runs `git merge --ff-only`. Since 0.8.4 an agent takes one action at a time, so the pulls run
+one after another: the dialog shows which is running, which is next and how many wait, then each
+repo's result (done, failed with git's message, or not queued with the reason). Each claim pushes back
+the expiry of the pulls still waiting, so a long list does not time out behind a slow one.

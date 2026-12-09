@@ -74,6 +74,24 @@ Hub UI (PLAN.md §30):
 - The repo page no longer redraws itself every second while a refresh is counting, and it and Where I
   left off load once when opened, not twice.
 
+Local, across machines:
+- Two new filters: **Differs across machines** (different branches, the same branch at different
+  commits, or behind on one machine and not another, said in words in the row) and **Only on one
+  machine** (with whether that copy is fully pushed, from the Safety verdict).
+- Every filter, toggle and the search box are now in the address, so a view can be bookmarked and
+  survives a reconnect.
+- A machine that has not reported recently says "offline · seen 3d ago" in its column header and its
+  column is muted; its data is labelled as old wherever it is compared.
+- **Clone here** in a blank cell clones a hosted repo onto that machine from the URL another machine
+  uses, into its first scan root (the folder can be changed). It needs an agent that takes clones of
+  repos other machines have; older agents show the button disabled with "update the agent".
+- **Bring up to date** in each machine's column header fast-forwards every repo there whose
+  checked-out branch is behind, after a list to untick from, and shows each repo's progress and
+  result as the agent works through them one at a time.
+- A merge, rebase, cherry-pick, revert, `git am` or bisect left in progress, and a stale
+  `index.lock`, show as a chip on Local and the repo page (agents from 0.9.0), and Bring up to date
+  leaves such a repo out.
+
 ## 0.8.4 (2026-12-08)
 
 Fixes from a full review: places the dashboard could lead to lost work, scans that failed under

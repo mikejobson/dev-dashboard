@@ -245,6 +245,7 @@ public sealed class RepoScanner
             Safety = safety,
             Activity = activity,
             RemoteBranches = remoteBranches,
+            InProgress = GitOps.InProgressCollector.Collect(gitDir), // §31: a merge, rebase, cherry-pick or bisect left in progress; a leftover index.lock
         };
     }
 

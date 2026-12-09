@@ -5,6 +5,8 @@
 @inject NavigationManager Nav
 @inject RefreshBoard Refreshes
 @inject RepoNotes Notes
+@inject ActionBoard Actions
+@inject SafetyService SafetyRows
 
 <PageTitle>Local · DevDash</PageTitle>
 
@@ -17,7 +19,7 @@
 </div>
 
 <div class="toolbar">
-    <input type="search" placeholder="Search name, owner, branch, #tag…" aria-label="Search repos" @bind="_search" @bind:event="oninput" />
+    <input type="search" placeholder="Search name, owner, branch, #tag…" aria-label="Search repos" value="@_search" @oninput="e => SetSearch(e.Value?.ToString())" />
     <select aria-label="Owner" value="@(Owner ?? "")" @onchange="e => SetOwner(e.Value?.ToString())">
         <option value="">All owners</option>
         @foreach (var (owner, count) in _owners)
@@ -35,11 +37,13 @@
             }
         </select>
     }
-    <button type="button" class="toggle @(_dirty ? "on" : "")" aria-pressed="@_dirty" @onclick="() => _dirty = !_dirty">Dirty</button>
-    <button type="button" class="toggle @(_ahead ? "on" : "")" aria-pressed="@_ahead" @onclick="() => _ahead = !_ahead">Ahead</button>
-    <button type="button" class="toggle @(_behind ? "on" : "")" aria-pressed="@_behind" @onclick="() => _behind = !_behind">Behind</button>
-    <button type="button" class="toggle @(_stale ? "on" : "")" aria-pressed="@_stale" @onclick="() => _stale = !_stale">Stale</button>
-    <button type="button" class="toggle @(_notGit ? "on" : "")" aria-pressed="@_notGit" @onclick="() => _notGit = !_notGit">Not git</button>
+    @Toggle("dirty", "Dirty", null)
+    @Toggle("ahead", "Ahead", null)
+    @Toggle("behind", "Behind", null)
+    @Toggle("stale", "Stale", null)
+    @Toggle("notgit", "Not git", null)
+    @Toggle("differs", "Differs across machines", "Repos whose copies are on different branches, at different commits, or behind on one machine and not another")
+    @Toggle("single", "Only on one machine", "Repos that one machine alone has: worth knowing before it is wiped or lost")
     <span class="sort-links small">
         <span class="muted">Sort</span>
         @SortLink(LocalSort.Activity, "Last activity")
@@ -59,6 +63,28 @@
 }
 else
 {
+    @* On a phone the table's header row is hidden, so each machine's state and its "bring up to date" sit here instead. *@
+    @if (_machines.Any(m => !Snapshots.IsOnline(m) || _plans.GetValueOrDefault(m.MachineId) is { IsEmpty: false }))
+    {
+        <ul class="xm-machines" aria-label="Machines">
+            @foreach (var machine in _machines)
+            {
+                var online = Snapshots.IsOnline(machine);
+                <li class="@(online ? "" : "machine-offline")">
+                    <span><span class="dot @(online ? "ok" : "")"></span><strong>@machine.Machine.Hostname</strong></span>
+                    @if (!online)
+                    {
+                        <span class="xm-seen">offline · seen @Fmt.Ago(machine.LastSeenAt, Now)</span>
+                    }
+                    else if (_plans.GetValueOrDefault(machine.MachineId) is { IsEmpty: false } plan)
+                    {
+                        <CatchUpButton Machine="machine" Plan="plan" />
+                    }
+                </li>
+            }
+        </ul>
+    }
+
     @Table(Repos, true)
 
     @if (!_notGit && Folders.Count > 0)
@@ -88,7 +114,77 @@ else
     private IReadOnlyDictionary<string, string> _hints = new Dictionary<string, string>();
     private IReadOnlyList<(string Owner, int Count)> _owners = [];
     private string _search = "";
-    private bool _dirty, _ahead, _behind, _stale, _notGit;
+
+    /// <summary>The search box's value as last written to the address, so a navigation it caused does not overwrite what is being typed.</summary>
+    private string? _searchInUrl;
+    private IReadOnlyDictionary<string, RepoSpread> _spread = new Dictionary<string, RepoSpread>();
+    private IReadOnlyDictionary<(string MachineId, string Path), SafetyAssessment> _safety = new Dictionary<(string, string), SafetyAssessment>();
+    private Dictionary<string, CatchUpPlan> _plans = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<(string RepoKey, string MachineId), CloneHereOffer> _cloneOffers = [];
+
+    /// <summary><c>?q=…</c>: the search box. Every filter is in the address, so a view can be bookmarked and survives a reconnect (§31).</summary>
+    [SupplyParameterFromQuery(Name = "q")] public string? Q { get; set; }
+
+    [SupplyParameterFromQuery(Name = "dirty")] public string? DirtyParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "ahead")] public string? AheadParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "behind")] public string? BehindParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "stale")] public string? StaleParam { get; set; }
+
+    [SupplyParameterFromQuery(Name = "notgit")] public string? NotGitParam { get; set; }
+
+    /// <summary><c>?differs=1</c>: repos that are out of step between machines.</summary>
+    [SupplyParameterFromQuery(Name = "differs")] public string? DiffersParam { get; set; }
+
+    /// <summary><c>?single=1</c>: repos on exactly one machine.</summary>
+    [SupplyParameterFromQuery(Name = "single")] public string? SingleParam { get; set; }
+
+    private static bool IsSet(string? value) => value is "1" or "true" or "on";
+
+    private bool _dirty => IsSet(DirtyParam);
+    private bool _ahead => IsSet(AheadParam);
+    private bool _behind => IsSet(BehindParam);
+    private bool _stale => IsSet(StaleParam);
+    private bool _notGit => IsSet(NotGitParam);
+    private bool _differs => IsSet(DiffersParam);
+    private bool _single => IsSet(SingleParam);
+
+    private bool IsOn(string key) => key switch
+    {
+        "dirty" => _dirty,
+        "ahead" => _ahead,
+        "behind" => _behind,
+        "stale" => _stale,
+        "notgit" => _notGit,
+        "differs" => _differs,
+        "single" => _single,
+        _ => false,
+    };
+
+    protected override void OnParametersSet()
+    {
+        // Only take the address's search when it was not this page that just wrote it, or typing ahead of the navigation would be undone.
+        if (Q != _searchInUrl)
+        {
+            _search = Q ?? "";
+            _searchInUrl = Q;
+        }
+    }
+
+    private void SetSearch(string? value)
+    {
+        _search = value ?? "";
+        _searchInUrl = _search.Length == 0 ? null : _search;
+        Nav.NavigateTo(Url(q => q["q"] = _searchInUrl), replace: true);
+    }
+
+    private RenderFragment Toggle(string key, string label, string? title) =>
+        @<button type="button" class="toggle @(IsOn(key) ? "on" : "")" aria-pressed="@(IsOn(key) ? "true" : "false")" title="@title" @onclick="() => Flip(key)">@label</button>;
+
+    private void Flip(string key) => Nav.NavigateTo(Url(q => q[key] = IsOn(key) ? null : "1"), replace: true);
+
     private Dictionary<string, RefreshAvailability> _refreshable = new(StringComparer.OrdinalIgnoreCase);
 
     private LocalSort ActiveSort => LocalView.ParseSort(Sort);
@@ -111,9 +207,9 @@ else
     /// <summary>Pinned repos first, whatever the sort; within each part the chosen order.</summary>
     private List<RepoRow> Sorted => RepoTags.PinnedFirst(LocalView.Sort(_rows.Where(Matches), ActiveSort, Descending), r => _notes.IsPinned(r.Key));
 
-    private string TagUrl(string tag) => Url(ActiveSort, Descending, Owner, tag);
+    private string TagUrl(string tag) => Url(q => q["tag"] = RepoTags.Normalize(tag));
 
-    private void SetTag(string? tag) => Nav.NavigateTo(Url(ActiveSort, Descending, Owner, tag), replace: true);
+    private void SetTag(string? tag) => Nav.NavigateTo(Url(q => q["tag"] = RepoTags.Normalize(tag)), replace: true);
 
     /// <summary>The main table: git repos, or only the non-git entries when that filter is on.</summary>
     private List<RepoRow> Repos => Sorted.Where(r => _notGit ? r.Kind != EntryKind.GitRepo : r.Kind == EntryKind.GitRepo).ToList();
@@ -129,6 +225,24 @@ else
         _notes = await Notes.GetAsync();
         _tags = _notes.TagCounts();
         _refreshable = _machines.ToDictionary(m => m.MachineId, Refreshes.For, StringComparer.OrdinalIgnoreCase);
+        _spread = _rows.ToDictionary(r => r.Key, r => CrossMachine.Of(r, Snapshots.IsOnline, Now), StringComparer.OrdinalIgnoreCase);
+        _safety = SafetyRows.ByClone();
+        _plans = _machines.ToDictionary(m => m.MachineId, m => CatchUp.Plan(m, _rows, Snapshots.IsOnline(m), Now), StringComparer.OrdinalIgnoreCase);
+        _cloneOffers = [];
+        // Only on machines that can be asked at all: actions on at the hub and on the machine, an agent that takes clones, online.
+        var cloners = _machines.Where(m => Actions.For(m, AgentActionKind.Clone).Available).ToList();
+        foreach (var row in _rows)
+        {
+            foreach (var machine in cloners)
+            {
+                if (CloneHere.Offer(row, machine, _machines) is { } offer)
+                {
+                    _cloneOffers[(row.Key, machine.MachineId)] = offer;
+                }
+            }
+        }
+
+        await Actions.LoadAsync();
         await Refreshes.LoadAsync();
         TickWhile(() => Refreshes.Ticking);
     }
@@ -139,18 +253,37 @@ else
         TickWhile(() => Refreshes.Ticking);
     }
 
-    private string Url(LocalSort sort, bool descending, string? owner, string? tag) => Nav.GetUriWithQueryParameters(Nav.ToAbsoluteUri("local").GetLeftPart(UriPartial.Path), new Dictionary<string, object?>
+    /// <summary>The page's address with everything it shows now, changed by <paramref name="change"/>. Empty values are left out.</summary>
+    private string Url(Action<Dictionary<string, object?>>? change = null)
     {
-        ["sort"] = sort == LocalSort.Activity ? null : sort.ToString().ToLowerInvariant(),
-        ["dir"] = descending == LocalView.DefaultDescending(sort) ? null : descending ? "desc" : "asc",
-        ["owner"] = string.IsNullOrEmpty(owner) ? null : owner,
-        ["tag"] = RepoTags.Normalize(tag),
-    });
+        var query = new Dictionary<string, object?>
+        {
+            ["sort"] = null,
+            ["dir"] = null,
+            ["owner"] = string.IsNullOrEmpty(Owner) ? null : Owner,
+            ["tag"] = ActiveTag,
+            ["q"] = string.IsNullOrEmpty(_searchInUrl) ? null : _searchInUrl,
+        };
+        foreach (var key in (string[])["dirty", "ahead", "behind", "stale", "notgit", "differs", "single"])
+        {
+            query[key] = IsOn(key) ? "1" : null;
+        }
+
+        SetSort(query, ActiveSort, Descending);
+        change?.Invoke(query);
+        return Nav.GetUriWithQueryParameters(Nav.ToAbsoluteUri("local").GetLeftPart(UriPartial.Path), query);
+    }
+
+    private static void SetSort(Dictionary<string, object?> query, LocalSort sort, bool descending)
+    {
+        query["sort"] = sort == LocalSort.Activity ? null : sort.ToString().ToLowerInvariant();
+        query["dir"] = descending == LocalView.DefaultDescending(sort) ? null : descending ? "desc" : "asc";
+    }
 
     /// <summary>Clicking the active column flips its direction; another column starts in its natural one.</summary>
-    private string SortUrl(LocalSort sort) => Url(sort, sort == ActiveSort ? !Descending : LocalView.DefaultDescending(sort), Owner, ActiveTag);
+    private string SortUrl(LocalSort sort) => Url(q => SetSort(q, sort, sort == ActiveSort ? !Descending : LocalView.DefaultDescending(sort)));
 
-    private void SetOwner(string? owner) => Nav.NavigateTo(Url(ActiveSort, Descending, owner, ActiveTag), replace: true);
+    private void SetOwner(string? owner) => Nav.NavigateTo(Url(q => q["owner"] = string.IsNullOrEmpty(owner) ? null : owner), replace: true);
 
     private string? AriaSort(LocalSort sort) => sort != ActiveSort ? null : Descending ? "descending" : "ascending";
 
@@ -164,7 +297,8 @@ else
                     <th aria-sort="@AriaSort(LocalSort.Name)">@if (sortable) { @SortLink(LocalSort.Name, "Repo") } else { <span>Folder</span> }</th>
                     @foreach (var machine in _machines)
                     {
-                        <th aria-sort="@AriaSort(LocalSort.State)">
+                        var online = Snapshots.IsOnline(machine);
+                        <th aria-sort="@AriaSort(LocalSort.State)" class="xm-head @(online ? "" : "machine-offline")">
                             @if (sortable)
                             {
                                 <a class="sort @(ActiveSort == LocalSort.State ? "active" : "")" href="@SortUrl(LocalSort.State)" title="@machine.Machine.Hostname: sort by state, the repos that most need attention first"><span class="dot @(Snapshots.IsOnline(machine) ? "ok" : "")"></span>@machine.Machine.Hostname@if (ActiveSort == LocalSort.State) { <span class="sort-arrow" aria-hidden="true">@(Descending ? "↓" : "↑")</span> }</a>
@@ -172,6 +306,14 @@ else
                             else
                             {
                                 <span title="@machine.Machine.Hostname"><span class="dot @(Snapshots.IsOnline(machine) ? "ok" : "")"></span>@machine.Machine.Hostname</span>
+                            }
+                            @if (!online)
+                            {
+                                <div class="xm-seen" title="Last report @Fmt.Date(machine.LastSeenAt). Its column shows that report, not the machine as it is now.">offline · seen @Fmt.Ago(machine.LastSeenAt, Now)</div>
+                            }
+                            else if (sortable && _plans.GetValueOrDefault(machine.MachineId) is { IsEmpty: false } plan)
+                            {
+                                <div class="xm-head-action"><CatchUpButton Machine="machine" Plan="plan" /></div>
                             }
                         </th>
                     }
@@ -199,6 +341,28 @@ else
                             @if (row.Description is not null)
                             {
                                 <div class="sub clamp-2" title="@row.Description.Text">@row.Description.Text</div>
+                            }
+                            @if (_spread.GetValueOrDefault(row.Key) is { } spread)
+                            {
+                                @if (spread.Differs)
+                                {
+                                    <ul class="xm-diffs" aria-label="What differs across machines">
+                                        @foreach (var difference in spread.Differences)
+                                        {
+                                            <li class="@(difference.InvolvesOldData ? "xm-old" : "")">
+                                                <span class="chip warn">differs</span> @difference.Text
+                                                @if (difference.OnlyFromOldData)
+                                                {
+                                                    <span class="chip muted" title="Only a machine that is offline, or a scan that could not read the repo, makes it differ. It may already be level.">may be out of date</span>
+                                                }
+                                            </li>
+                                        }
+                                    </ul>
+                                }
+                                @if (spread.OnlyOnOne && SingleCopy(row) is { } single)
+                                {
+                                    <div class="chips xm-chips"><span class="chip @single.Class" title="@single.Title">@single.Text</span></div>
+                                }
                             }
                             @* GitHub's view of the repo sits under its name, not in a column: with three or more machines there is no room for one. *@
                             @if (HasGitHubCell(row))
@@ -229,8 +393,14 @@ else
                         @foreach (var machine in _machines)
                         {
                             var clones = row.Clones.Where(c => c.Machine.MachineId == machine.MachineId).ToList();
-                            <td data-label="@machine.Machine.Hostname" class="@(clones.Count == 0 ? "blank" : "")">
+                            var cloneOffer = clones.Count == 0 && sortable ? _cloneOffers.GetValueOrDefault((row.Key, machine.MachineId)) : null;
+                            var machineOnline = Snapshots.IsOnline(machine);
+                            <td data-label="@(machineOnline ? machine.Machine.Hostname : $"{machine.Machine.Hostname} · offline")" class="@(clones.Count == 0 && cloneOffer is null ? "blank" : "") @(machineOnline ? "" : "machine-offline")">
                                 <div>
+                                    @if (cloneOffer is not null)
+                                    {
+                                        <CloneHereButton @key="(row.Key, machine.MachineId)" Offer="cloneOffer" />
+                                    }
                                     @foreach (var clone in clones)
                                     {
                                         var target = RefreshTargets.For(clone);
@@ -264,6 +434,19 @@ else
         </table>
     </div>;
 
+    /// <summary>For a repo on one machine: whether that copy is fully pushed, from the safety verdict of its working trees there.</summary>
+    private SingleCopyVerdict? SingleCopy(RepoRow row)
+    {
+        var clones = row.Clones.Where(c => c.Git is not null).ToList();
+        if (clones.Count == 0)
+        {
+            return null;
+        }
+
+        var assessments = clones.Select(c => _safety.GetValueOrDefault((c.Machine.MachineId, c.Entry.Path))).OfType<SafetyAssessment>().ToList();
+        return CrossMachine.SingleCopy(clones[0].Machine.Machine.Hostname, assessments);
+    }
+
     private static bool HasGitHubCell(RepoRow row) => row.GitHub is not null || row.RemoteMissing || row.IsHosted || row.Kind == EntryKind.GitRepo;
 
     private bool Matches(RepoRow row)
@@ -272,6 +455,8 @@ else
         if (_ahead && !row.AnyAhead) { return false; }
         if (_behind && !row.AnyBehind) { return false; }
         if (_stale && !(row.LastActivity is { } last && (Now - last).TotalDays >= StaleDays)) { return false; }
+        if (_differs && _spread.GetValueOrDefault(row.Key) is not { Differs: true }) { return false; }
+        if (_single && _spread.GetValueOrDefault(row.Key) is not { OnlyOnOne: true }) { return false; }
         if (!string.IsNullOrEmpty(Owner) && !string.Equals(LocalView.OwnerOf(row), Owner, StringComparison.OrdinalIgnoreCase)) { return false; }
         if (!_notes.Matches(row.Key, ActiveTag)) { return false; }
 

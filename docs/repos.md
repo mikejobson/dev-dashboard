@@ -1,4 +1,52 @@
-# Repositories: refresh, branch map and build output
+# Repositories: across machines, refresh, branch map and build output
+
+## Across machines
+
+The Local page has a column per machine and a row per repo. It answers "where is each repo out of
+step, and can I fix it from here?"
+
+**Filters.** Besides Dirty, Ahead, Behind, Stale and Not git there are two cross-machine filters:
+
+- **Differs across machines** keeps repos whose copies on two or more machines are on different
+  branches (a detached HEAD counts as its own), have the same branch checked out at different
+  commits, or where one copy is behind its upstream and another is not. The row says what differs in
+  words, for example "main is at different commits: 1a2b3c4 on studio-mac; 5d6e7f8 on travel-air" or
+  "Behind its upstream on travel-air (3 commits on main); up to date on studio-mac". Linked worktrees
+  are not compared: they are on another branch on purpose.
+- **Only on one machine** keeps repos that one machine alone has, worth knowing before it is wiped
+  or lost. The row says whether that copy is fully pushed, using the same verdict as the Safety page
+  ("only on studio-mac, fully pushed", "not fully pushed" with the reasons in the tooltip, or "not
+  sure it is pushed" when the agent did not send enough to tell). A repo with no remote is never
+  fully pushed.
+
+Every filter, the owner and tag, the sort and the search box are in the address (`?differs=1&q=api`),
+so a view can be bookmarked and comes back after a reconnect.
+
+**Offline machines.** A machine that has not reported for longer than `Hub:OnlineWindowMinutes` (35)
+says so in its column header ("offline · seen 3d ago") and its column is muted. Its last report
+still counts in the comparison, but every sentence it is in says how old it is ("old-mini (as of
+3d ago, offline)"), and a difference that only that old copy makes is marked "may be out of date".
+A repo whose latest scan failed is treated the same way. Nothing is offered on an offline machine.
+
+**Clone here.** A blank cell means that machine does not have the repo. For a repo with a hosted
+remote, on a machine whose agent takes actions, a **Clone here** button proposes cloning it from the
+URL another machine uses into the machine's first scan root plus the repo's folder name. You can
+change the folder in the dialog; it must be inside a folder the machine scans and nothing may be
+there. See [Clone here](actions.md#clone-here-and-bring-up-to-date) for what the hub and the agent check.
+Agents up to 0.8.x clone only a URL one of their own repos already uses, so on those the button is
+disabled and says to update the agent.
+
+**Bring up to date.** Each machine's column header (on a phone, the list of machines above the table)
+has **Bring up to date (N)**: every repo on that machine whose checked-out branch is behind its
+upstream and can be fast-forwarded. The dialog lists them to untick and, folded away, the repos that
+are behind but left out and why: uncommitted changes, diverged, no upstream or an upstream of another
+name, a scan that could not read it, a merge or rebase in progress, a stale `index.lock`. See
+[Clone here and Bring up to date](actions.md#clone-here-and-bring-up-to-date).
+
+**Git in the middle of something.** From 0.9.0 agents, a working tree with a merge, rebase,
+cherry-pick, revert, `git am` or bisect left in progress shows a chip ("merge in progress") on Local
+and on the repo page, as does an `index.lock` that has been there at least ten minutes longer than
+the scan that saw it ("stale index.lock"), which makes every git command that writes the index fail.
 
 ## Refresh one project
 

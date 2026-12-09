@@ -1962,3 +1962,104 @@ when opened (`OnParametersSetAsync` after the first load); they remember what th
 **Checked only by reading or by hand.** The keyboard and backdrop behaviour in `modal.js` and the copy
 button script are covered by source tests and were tried in headless Chrome, not by an automated
 browser test. The 12-hour retention was not tried across a real sleep.
+
+## 31. Cross-machine view (0.9.0)
+
+The question with four machines and about 30 repos on each: where is each repo out of step, and can
+it be fixed from here? All of it is on the Local page; nothing new crosses the wire except two
+optional fields.
+
+**What differs** (`CrossMachine`, hub, pure). Per repo row, the main working trees are compared
+pairwise across machines (linked worktrees are on other branches on purpose and are left out; two
+folders on one machine are not two machines). Three kinds, each a sentence: different things checked
+out (`main on alpha; feature/x on beta`, a detached HEAD as `detached at 1a2b3c4`), the same branch at
+different commits (`main is at different commits: …`), and behind its upstream on one machine and not
+on another (only copies that track an upstream count). A copy from an offline machine
+(`SnapshotStore.IsOnline`) or with `DevEntry.StaleSince` still counts, but its name carries
+"(as of 3d ago, offline)" or "(…, scan failed since)", and the comparison is run again without the old
+copies: a difference that disappears is marked `OnlyFromOldData` ("may be out of date"). "Only on one
+machine" counts distinct machines among the row's git clones. Whether that copy is fully pushed is
+read from `RepoSafety`'s reasons for each of its working trees there: any Risk is "not fully pushed",
+any Unknown (or no assessment) "not sure", otherwise "fully pushed". Blockers (linked worktrees) and
+caveats (ignored files) are not about pushing and do not count.
+
+**The address.** Search (`q`), and each toggle (`dirty`, `ahead`, `behind`, `stale`, `notgit`,
+`differs`, `single`, value `1`) join `sort`, `dir`, `owner` and `tag` in the query. Typing writes the
+address with `replace`; the page keeps the value it last wrote, so a navigation that arrives after
+more typing does not reset the box.
+
+**Offline columns.** The header says "offline · seen 3d ago" in words (and the cell label on a phone,
+where the header row is hidden), the column is muted, and nothing is offered there.
+
+**Clone here** (`CloneHere`, `CloneHereButton`). Offered in a blank cell for a hosted repo, on a machine
+where `ActionQueue.Availability(machine, Clone)` holds (hub switch, agent switch, `AcceptsClone`,
+online). URL: one another machine reports now for the repo, preferring one the target's own scan
+already has, then `origin`. Folder: the target's first scan root (joined with that root's own
+separator, so a Windows machine gets backslashes) plus the folder name the other machines use most,
+else the repo's name; editable in the dialog and checked as typed. Queueing goes through the existing
+`ActionQueue.QueueAsync`. Its `CloneRefusalAsync` keeps the tombstone path of §15 unchanged; with no
+tombstone it now asks `CloneHere.Refusal`: the URL is a hosted remote another machine reports now; the
+target has no copy of that repo; nothing is reported at the folder; the folder is inside a scan root;
+and the target's agent will take the URL. That last rule is the one that matters today. The agent's
+own check (`ActionValidator.CloneRefusal`, not changed here) accepts only a URL in its removal log for
+that folder or a remote of a repository in its last scan (`KnownRemotes`). So the hub offers an enabled
+button only where the target's scan already has the URL, or where the agent reports the new optional
+`MachineInfo.AcceptsCloneHere`. No agent sets that field yet: the agent-side rule (which hosted URLs an
+agent should take from the hub, and whether that needs its own switch) belongs to the agent-actions
+work and is left to it. Until then the button is disabled with "update the agent", and the hub never
+sends a clone the agent would refuse. §15's property, that the hub cannot make an agent clone an
+arbitrary URL, holds on both sides.
+
+**Bring up to date** (`CatchUp`, `CatchUpBoard`, `CatchUpButton`). For one machine: each working tree
+whose checked-out branch is behind. It is offered when `SyncOffers` (the per-repo Pull buttons' own
+rule) has an unblocked pull for that branch, through the same main working tree. It is left out, with
+a sentence, when the entry or the tree the pull goes through has `StaleSince`, the entry has an error,
+a git operation or stale lock is in progress, there are conflicts, it is ahead as well (diverged),
+there is no upstream or one of another name, or the working tree is dirty. An offline machine gets no
+plan at all. On confirm, `CatchUpBoard` (scoped, one per circuit) calls `ActionBoard.QueueAsync` once
+per ticked repo, so each is validated, confirmed-by and audited exactly as a single Pull click; a
+refusal is shown beside that repo. Progress reads each action's row: "next", "waiting, 2nd in line"
+(ordered by queue id), "running now", "done", "failed" with git's output. Since §26 an agent takes one
+action per claim and each claim pushes back the expiry of the rest, which the dialog says. The header
+shows "Updating 1/3"; the batch is forgotten when its rows stop being shown (15 minutes after the last
+finished) or on Clear. It lives in the circuit, so a reload shows the plan again rather than the
+batch; the actions themselves stay on the Machines page.
+
+**Git in the middle of something.** `GitState.InProgress` (`GitOperationState`: `Operation`, one of
+merge, rebase, cherry-pick, revert, am, bisect; `IndexLockSince`), optional, null when there is
+nothing. The agent reads it with `DevDash.Agent/GitOps/InProgressCollector` from the working tree's
+own git folder (`rev-parse --git-dir`, so a linked worktree's merge is its own): `rebase-merge/`,
+`rebase-apply/` (with `applying`: am), `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `BISECT_LOG`, and
+the mtime of `index.lock`. File checks only, after the scan's own git calls. The one line added in
+`Scanning/RepoScanner.cs` (owned by the scan work) is the `InProgress = …` initialiser of the returned
+`GitState`. The hub (`GitBusy`) calls a lock stale when it is ten minutes older than the snapshot's
+`ScannedAt` (both from the agent's clock); `CloneChips` shows a chip, so Local and the repo page both
+get it.
+
+**Layout.** Measured in a browser at 1280, 1440, 1920 and 390 px with four machines (one offline, one
+Windows), light and dark: no horizontal overflow. The header action is capped at 160 px. A dialog
+opened from a sticky header cell sits in that cell's stacking context, so the cell is lifted while its
+dialog is open (`th:has(.modal-backdrop)`). On a phone the header row is hidden, so a list of machines
+above the table carries the offline state and Bring up to date.
+
+**Contracts.** `MachineInfo.AcceptsCloneHere` (bool?) and `GitState.InProgress`, both omitted when null.
+`SnapshotSchema.Version` stays 1; no database changes. 0.8.4 agents work unchanged: they send neither
+field, get no chips, and see Clone here disabled with "update the agent".
+
+**Confirmation dialogs** follow `ActionButton`'s markup inside the two new components; the shared modal
+from the UI work replaces them at merge.
+
+**Tests.** `CrossMachineTests` (table-driven: level, same branch different commit, different
+branches, one behind, both equally behind, detached against a branch and at the same commit, a linked
+worktree, an offline machine, a stale entry, one machine only, two folders on one machine; the
+single-copy verdict; the catch-up plan's items and every skip reason, a worktree's branch, an offline
+machine; the clone offer, Windows paths, an agent that does not know the URL, folder checks; the
+chips). `CrossMachinePageTests` (the page through `HubFactory` with a pinned clock: the sentences,
+both filters, the address round trip, the offline column, where Clone here is offered, every hub
+refusal and the queued clone, a batch with a refusal running one at a time to done and failed, the
+in-progress chips on Local and the repo page). `InProgressTests` (agent: each marker, the lock time, a
+real unfinished merge through `RepoScanner` and its worktree without one).
+
+**Not done.** The agent side of Clone here (above). A batch survives neither a reload nor a second
+tab. Pull buttons on the repo page do not yet look at `InProgress` (the agent's own dirty check
+catches a merge with changes; a bisect or a stale lock would reach git and fail there).

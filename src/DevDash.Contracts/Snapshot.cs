@@ -217,6 +217,15 @@ public sealed record MachineInfo
 
     /// <summary>True when this agent knows the RestoreArchive action, has actions on, and has an archive folder it can read.</summary>
     public bool AcceptsRestoreArchive { get; init; }
+
+    /// <summary>
+    /// True when this agent will run a Clone of a hosted repo that another machine reports, into a free
+    /// folder it scans (the Local page's "Clone here"), not only a URL one of its own repositories or its
+    /// removal log already has. Null from agents through 0.8.x, which clone only URLs they know: the hub then
+    /// offers "Clone here" only where the machine's own scan already has that URL as a remote.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? AcceptsCloneHere { get; init; }
 }
 
 /// <summary>The names used for <see cref="InstalledToolchain.Tool"/> and <see cref="ToolchainPin.Tool"/>.</summary>
@@ -583,6 +592,14 @@ public sealed record GitState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<RemoteBranchInfo>? RemoteBranches { get; init; }
 
+    /// <summary>
+    /// A merge, rebase, cherry-pick, revert, <c>git am</c> or bisect left in progress in this working tree, and an
+    /// <c>index.lock</c> left behind: read from a few files in its git folder. Null when there is neither, and from
+    /// agents before 0.9.0.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GitOperationState? InProgress { get; init; }
+
     [JsonIgnore]
     public int DirtyCount => Staged + Unstaged + Conflicted;
 
@@ -621,6 +638,34 @@ public static class FetchProblems
     public const string TimedOut = "timed-out";
     public const string Refused = "refused";
     public const string Other = "other";
+}
+
+/// <summary>What git is in the middle of in one working tree (<see cref="GitState.InProgress"/>).</summary>
+public sealed record GitOperationState
+{
+    public const string Merge = "merge";
+    public const string Rebase = "rebase";
+    public const string CherryPick = "cherry-pick";
+    public const string Revert = "revert";
+    public const string Am = "am";
+    public const string Bisect = "bisect";
+
+    /// <summary>One of the constants above, or null when only a lock is left.</summary>
+    public string? Operation { get; init; }
+
+    /// <summary>When <c>index.lock</c> was last written, when there is one. Git commands that write the index fail while it is there.</summary>
+    public DateTimeOffset? IndexLockSince { get; init; }
+
+    [JsonIgnore]
+    public bool HasOperation => Operation is not null;
+
+    /// <summary>"merge", "rebase", "cherry-pick", "revert", "git am", "bisect": for "a merge is in progress".</summary>
+    public string Describe() => Operation switch
+    {
+        Am => "git am",
+        null => "git operation",
+        { } other => other,
+    };
 }
 
 public sealed record CommitInfo

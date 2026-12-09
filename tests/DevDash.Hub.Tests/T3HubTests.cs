@@ -364,6 +364,9 @@ public class T3HubTests
 
         /// <summary>When set, adding a label fails as a dropped connection would.</summary>
         public bool LabelsUnreachable { get; set; }
+
+        /// <summary>When set, reading an issue's comments times out, as HttpClient reports it: a TaskCanceledException.</summary>
+        public bool CommentsTimeOut { get; set; }
         public List<(string Method, string Url, string Body, string? IfNoneMatch)> Requests { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -409,6 +412,11 @@ public class T3HubTests
                 return Json(Labelers.TryGetValue(number, out var who)
                     ? $$$"""[{"event":"labeled","label":{"name":"bug"},"actor":{"login":"someone"}},{"event":"labeled","label":{"name":"t3"},"actor":{"login":"{{{who}}}"}}]"""
                     : "[]");
+            }
+
+            if (CommentsTimeOut)
+            {
+                throw new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout of 100 seconds elapsing.", new TimeoutException());
             }
 
             return Json(CommentsJson);
@@ -1036,5 +1044,29 @@ public class T3HubTests
             Assert.Equal(1, await db.Cache.CountAsync());
             Assert.Empty(await SchemaUpgrade.CreateMissingTablesAsync(db));
         }
+    }
+
+    [Fact]
+    public async Task A_github_timeout_reading_comments_still_gives_a_prompt_and_says_so()
+    {
+        // "Start in T3" on the Issues page builds this; a timeout used to escape and end the page's session.
+        using var hub = await HubAsync();
+        hub.GitHub.IssuesJson = "[" + IssueJson(12, "me", "Steps to reproduce.") + "]";
+        var worker = hub.Get<IssueWorker>();
+        await worker.RunOnceAsync(CancellationToken.None);
+        var issue = Assert.Single((await hub.Get<IssueStore>().GetAsync()).All);
+        hub.GitHub.CommentsTimeOut = true;
+
+        var manual = await worker.BuildRequestAsync(issue, null, "mac", "/dev/widget", automatic: false, CancellationToken.None);
+        var automatic = await worker.BuildRequestAsync(issue, null, "mac", "/dev/widget", automatic: true, CancellationToken.None);
+
+        Assert.Contains("Steps to reproduce.", manual!.Prompt);
+        Assert.Contains("GitHub did not answer when asked for the 1 comment on this issue", manual.Warning);
+        Assert.Contains("Steps to reproduce.", automatic!.Prompt);
+
+        // The caller's own cancellation still stops it.
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => worker.BuildRequestAsync(issue, null, "mac", "/dev/widget", automatic: false, cancelled.Token));
     }
 }

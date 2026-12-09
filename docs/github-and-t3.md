@@ -54,7 +54,7 @@ hour (`Agent:T3:NoProjectRecheckMinutes`), so a repository you have just added t
 hour to show its threads, or Refresh it.
 
 With actions on for that machine (`devdash-agent install --enable-actions`), the repo page also has **Open in T3** (opens the project in the
-T3 Code app on that machine) and **Ask Claude in T3**: a prompt, a machine, and a new branch
+T3 Code app on that machine; it only opens a window, so a click queues it without a dialog, as ⌘K always did) and **Ask Claude in T3**: a prompt, a machine, and a new branch
 (`t3/<slug>`) to start a T3 thread on, in a new worktree based on the repo's default branch, so your
 checked-out work is not touched. **Fix in T3** buttons start one with the prompt filled in, for a pull
 request of yours with failing CI (with the failing run's address), vulnerable packages, and a pinned
@@ -62,7 +62,7 @@ toolchain a machine lacks. ⌘K offers "Open … in T3" and "Ask Claude in T3 ab
 
 Starting a thread sends a prompt that Claude then acts on with that machine's access, so each agent
 must also allow it: `devdash-agent install --set T3:AllowStartFromHub=true` (from 0.8.2; off by
-default, and Open in T3 does not need it). Until then the buttons say why they are greyed out, and
+default, and Open in T3 does not need it). Until then the buttons are greyed out and say why when clicked or tapped, and
 issue threads for that machine wait.
 
 The **Issues** page lists the open issues of the GitHub repositories you have cloned (conditional

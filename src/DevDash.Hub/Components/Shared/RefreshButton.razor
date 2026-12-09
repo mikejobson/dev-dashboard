@@ -1,27 +1,39 @@
-@* Asks an agent to rescan one entry (or, on the repo page, every clone) now. Read-only, so no dialog: a click queues it. *@
+@* Asks an agent to rescan one entry (or, on the repo page, every clone) now. Read-only, so no dialog: a click queues it.
+   Given Live, it keeps its own "Refreshed 3 s ago" counting with a timer of its own, so the page around it is not
+   drawn again every second (PLAN.md §30). *@
+@implements IDisposable
+@inject TimeProvider Time
 <span class="refresh @(Compact ? "compact" : "") @PhaseClass">
-    <button type="button" class="refresh-btn @(Blocked ? "is-disabled" : "")" aria-disabled="@(Blocked ? "true" : "false")" aria-busy="@(Status.InFlight ? "true" : "false")"
+    <button type="button" class="refresh-btn @(Blocked ? "is-disabled" : "")" aria-disabled="@(Blocked ? "true" : "false")" aria-busy="@(Current.InFlight ? "true" : "false")"
             title="@Title" aria-label="@(Compact ? Title : null)" @onclick="ClickAsync">
-        @if (Compact && Status.Phase == RefreshPhase.Done)
+        @if (Compact && Current.Phase == RefreshPhase.Done)
         {
             <svg class="refresh-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
         }
-        else if (Compact && Status.Phase == RefreshPhase.Failed)
+        else if (Compact && Current.Phase == RefreshPhase.Failed)
         {
             <svg class="refresh-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" /><line x1="12" y1="7" x2="12" y2="13" /><line x1="12" y1="17" x2="12" y2="17.01" /></svg>
         }
         else
         {
-            <svg class="refresh-icon @(Status.InFlight || _busy ? "spin" : "")" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10" /><polyline points="1 20 1 14 7 14" /><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" /></svg>
+            <svg class="refresh-icon @(Current.InFlight || _busy ? "spin" : "")" viewBox="0 0 24 24" aria-hidden="true"><polyline points="23 4 23 10 17 10" /><polyline points="1 20 1 14 7 14" /><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" /></svg>
         }
         @if (!Compact)
         {
             <span>Refresh</span>
         }
     </button>
-    @if (ShowStatus && Status.Phase != RefreshPhase.Idle)
+    <WhyNot Text="@_whyNot" />
+    @if (ShowStatus && Current.Phase != RefreshPhase.Idle)
     {
-        <span class="refresh-status small" role="status" title="@Status.Detail">@Status.Text</span>
+        @if (Current.Phase == RefreshPhase.Failed && !string.IsNullOrWhiteSpace(Current.Detail))
+        {
+            <OutputChip Class="danger refresh-status" Detail="@Current.Detail">@Current.Text</OutputChip>
+        }
+        else
+        {
+            <span class="refresh-status small" role="status" title="@Current.Detail">@Current.Text</span>
+        }
     }
 </span>
 
@@ -30,6 +42,52 @@
     [Parameter, EditorRequired] public RefreshAvailability Availability { get; set; } = new(false, null);
 
     [Parameter] public RefreshStatus Status { get; set; } = RefreshStatus.Idle;
+
+    /// <summary>
+    /// The status, read again whenever the button draws itself. When given, the button redraws itself once a second
+    /// while a refresh is on its way or finished within the last minute, and <see cref="Status"/> is not used.
+    /// </summary>
+    [Parameter] public Func<RefreshStatus>? Live { get; set; }
+
+    private RefreshStatus Current => Live?.Invoke() ?? Status;
+
+    private Timer? _timer;
+    private bool _disposed;
+
+    /// <summary>True while the status text changes by the second.</summary>
+    internal bool Ticking => Live is not null && Current is var s && (s.InFlight || (s.At is { } at && Time.GetUtcNow() - at < TimeSpan.FromMinutes(1)));
+
+    protected override void OnParametersSet() => StartTicking();
+
+    private void StartTicking()
+    {
+        if (_timer is null && !_disposed && Ticking)
+        {
+            _timer = new Timer(_ => OnTick(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        }
+    }
+
+    private void OnTick() => _ = InvokeAsync(() =>
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!Ticking)
+        {
+            _timer?.Dispose();
+            _timer = null;
+        }
+
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _timer?.Dispose();
+    }
 
     /// <summary>What a click does, for the tooltip: "Rescan widget on work-mac now".</summary>
     [Parameter] public string What { get; set; } = "Rescan now";
@@ -43,17 +101,18 @@
     [Parameter] public EventCallback OnRefresh { get; set; }
 
     private bool _busy;
+    private string? _whyNot;
 
     // aria-disabled, not disabled: a disabled button shows no tooltip in some browsers, and the tooltip is the explanation.
-    private bool Blocked => !Availability.Available || Status.InFlight || _busy;
+    private bool Blocked => !Availability.Available || Current.InFlight || _busy;
 
     private string Title =>
         !Availability.Available ? Availability.WhyNot ?? "This cannot be refreshed from here."
-        : Status.Phase == RefreshPhase.Idle ? What
-        : Status.InFlight ? Status.Text
-        : $"{Status.Text}. {What}.{(Status.Phase == RefreshPhase.Failed && !string.IsNullOrWhiteSpace(Status.Detail) ? "\n" + Status.Detail : "")}";
+        : Current.Phase == RefreshPhase.Idle ? What
+        : Current.InFlight ? Current.Text
+        : $"{Current.Text}. {What}.{(Current.Phase == RefreshPhase.Failed && !string.IsNullOrWhiteSpace(Current.Detail) ? "\n" + Current.Detail : "")}";
 
-    private string PhaseClass => Status.Phase switch
+    private string PhaseClass => Current.Phase switch
     {
         RefreshPhase.Refreshing => "refreshing",
         RefreshPhase.Done => "done",
@@ -65,9 +124,12 @@
     {
         if (Blocked)
         {
+            // Not while one is on its way: the spinner says that. Otherwise the reason, beside the button.
+            _whyNot = !Availability.Available && _whyNot is null ? Title : null;
             return;
         }
 
+        _whyNot = null;
         _busy = true;
         try
         {
@@ -76,6 +138,7 @@
         finally
         {
             _busy = false;
+            StartTicking();
         }
     }
 }

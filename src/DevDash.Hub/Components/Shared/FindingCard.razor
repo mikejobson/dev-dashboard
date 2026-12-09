@@ -5,6 +5,7 @@
 @inject AuthenticationStateProvider Auth
 @inject IOptionsMonitor<HubOptions> Options
 @inject TimeProvider Time
+@inject SnapshotStore Snapshots
 @{
     RenderFragment actions =
         @<text>
@@ -38,6 +39,10 @@
             @if (Finding.MachineName is not null)
             {
                 <span class="nowrap"> · @Finding.MachineName</span>
+                @if (OfflineText is { } offlineText)
+                {
+                    <span class="nowrap muted"> (@offlineText)</span>
+                }
             }
             @if (Finding.RepoKey is not null && ShowRepoLink)
             {
@@ -99,7 +104,7 @@
             }
         </text>;
 }
-<div class="finding @(Compact ? "compact" : "") @(Compact && Expanded ? "open" : "") @(View.IsActive ? "" : "hidden-state")">
+<div class="finding @(Compact ? "compact" : "") @(Compact && Expanded ? "open" : "") @(View.IsActive ? "" : "hidden-state") @(OfflineText is null ? "" : "offline")">
     @if (Compact)
     {
         var pending = PendingAction;
@@ -117,6 +122,10 @@
                     @if (MachineLabel is { } machineLabel)
                     {
                         <span class="chip muted">@machineLabel</span>
+                    }
+                    @if (!UnderRepo && OfflineText is { } offline)
+                    {
+                        <span class="chip muted offline-note" title="What is shown is from that machine's last report.">@offline</span>
                     }
                     @if (Finding.LastActivityAt is { } activity)
                     {
@@ -150,31 +159,28 @@
     @if (_asking is { Command.Action: { } action } asking)
     {
         var machine = asking.MachineName;
-        <div class="modal-backdrop" @onclick="Cancel">
-            <div class="modal" role="dialog" aria-modal="true" aria-labelledby="@($"run-{asking.Finding.Fingerprint}")" @onclick:stopPropagation="true">
-                <h3 id="@($"run-{asking.Finding.Fingerprint}")">Run this on @machine?</h3>
-                <dl class="kv">
-                    <dt>Machine</dt>
-                    <dd>@machine <span class="muted mono">@asking.MachineId</span></dd>
-                    <dt>Repo</dt>
-                    <dd class="mono">@action.RepoPath</dd>
-                    <dt>Action</dt>
-                    <dd>@AgentActions.Summary(action)</dd>
-                </dl>
-                <p>The agent on @machine will run exactly this, and nothing else:</p>
-                <div class="command"><code>@AgentActions.CommandLine(action)</code></div>
-                <p>@AgentActions.Safeguard(action)</p>
-                <p>It is recorded as queued by <strong>@_login</strong>. If the agent has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes it expires and never runs.</p>
-                @if (_error is not null)
-                {
-                    <div class="banner danger">@_error</div>
-                }
-                <div class="modal-actions">
-                    <button type="button" @onclick="Cancel">Cancel</button>
-                    <button type="button" class="primary" disabled="@_busy" @onclick="ConfirmAsync">Run on @machine</button>
-                </div>
+        <Modal Title="@($"Run this on {machine}?")" OnClose="Cancel">
+            <dl class="kv">
+                <dt>Machine</dt>
+                <dd>@machine <span class="muted mono">@asking.MachineId</span></dd>
+                <dt>Repo</dt>
+                <dd class="mono">@action.RepoPath</dd>
+                <dt>Action</dt>
+                <dd>@AgentActions.Summary(action)</dd>
+            </dl>
+            <p>The agent on @machine will run exactly this, and nothing else:</p>
+            <div class="command"><code>@AgentActions.CommandLine(action)</code></div>
+            <p>@AgentActions.Safeguard(action)</p>
+            <p>It is recorded as queued by <strong>@_login</strong>. If the agent has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes it expires and never runs.</p>
+            @if (_error is not null)
+            {
+                <div class="banner danger">@_error</div>
+            }
+            <div class="modal-actions">
+                <button type="button" @onclick="Cancel">Cancel</button>
+                <button type="button" class="primary" disabled="@_busy" @onclick="ConfirmAsync">Run on @machine</button>
             </div>
-        </div>
+        </Modal>
     }
 </div>
 
@@ -240,6 +246,12 @@
         : (Finding.Commands.Where(c => c.MachineId is not null).Select(c => c.MachineName ?? c.MachineId).Distinct().ToList() is { Count: > 0 } names
             ? string.Join(" + ", names)
             : Finding.Url is not null ? "GitHub" : null);
+
+    /// <summary>
+    /// "offline · seen 3d ago" when the machine the finding is about has stopped reporting: the finding is from its last
+    /// scan. Under a repo heading the heading says it instead.
+    /// </summary>
+    private string? OfflineText => Presence.Offline(Snapshots, Finding.MachineId, Time.GetUtcNow());
 
     /// <summary>A queued or running action on any of the finding's commands, so a collapsed row still shows it.</summary>
     private AgentActionEntity? PendingAction => Finding.Commands.Select(View.ActionFor).FirstOrDefault(r => r is { IsPending: true });

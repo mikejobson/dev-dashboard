@@ -1,4 +1,5 @@
-// Set up event handlers
+// Shows the reconnect dialog and gets the page's session back. The hub keeps a dropped session for 12 hours
+// (Program.cs), so a tab that slept reconnects to the same page; when the tab is looked at again it tries at once.
 const reconnectModal = document.getElementById("components-reconnect-modal");
 reconnectModal.addEventListener("components-reconnect-state-changed", handleReconnectStateChanged);
 
@@ -16,8 +17,22 @@ function handleReconnectStateChanged(event) {
     } else if (event.detail.state === "failed") {
         document.addEventListener("visibilitychange", retryWhenDocumentBecomesVisible);
     } else if (event.detail.state === "rejected") {
-        location.reload();
+        // The server no longer has this session. Try to resume it from its saved state before reloading, since a
+        // reload loses what was typed on the page.
+        resumeOrReload();
     }
+}
+
+async function resumeOrReload() {
+    try {
+        if (await Blazor.resumeCircuit()) {
+            reconnectModal.close();
+            return;
+        }
+    } catch {
+        // Fall through to the reload.
+    }
+    location.reload();
 }
 
 async function retry() {

@@ -46,6 +46,34 @@ Scan cost and agent health:
   in no project once an hour instead of every scan (`Agent:T3:NoProjectRecheckMinutes`), and thread
   details are read two at a time.
 
+Hub UI (PLAN.md §30):
+- Forgetting a machine or a removed project, and revoking an agent key or an MCP token, now ask first
+  and say what is lost. Forgetting an archived project says that Restore will no longer be offered and
+  where the archive file stays.
+- Dialogs keep focus inside, close on Escape and give focus back to the button that opened them. A
+  click on the backdrop no longer throws away an edited prompt or a typed path: it closes the dialog
+  only when nothing in it has been changed.
+- A machine that is offline says "offline · seen 3d ago" beside its name on Safety, Cleanup, the repo
+  page and the Overview, and its rows are muted. Overview tiles say how much of their count comes from
+  offline machines.
+- "Start in T3" on the Issues page no longer ends the session when GitHub is slow: it shows "Reading
+  the issue…", and if the comments cannot be read the dialog says so. A failure in any button now shows
+  a message with Try again in place of the page, rather than "An unhandled error has occurred".
+- When a page cannot refresh itself it says so, with Try again, instead of silently stopping.
+- Primary buttons and the error bar are readable in the dark theme. The reconnect dialog follows the
+  theme.
+- A click or tap on a greyed-out button says why beside it, and a "failed on …" chip opens what the
+  agent reported. Buttons are bigger on touch screens.
+- A tab that loses its connection (a laptop asleep, a locked phone) gets its page back as it was for
+  up to 12 hours, including a half-written prompt or unsaved settings.
+- The Overview's review-request count matches the GitHub badge. Issues assigned to you or mentioning
+  you are called "My issues". The ⌘K palette lists the Claude / MCP page. Open in T3 opens straight
+  away on every page, as it did from the palette.
+- The Issues page shows the GitHub error (a missing token, say) instead of waiting for ever.
+- A copy button clicked twice quickly no longer stays on "Copied".
+- The repo page no longer redraws itself every second while a refresh is counting, and it and Where I
+  left off load once when opened, not twice.
+
 ## 0.8.4 (2026-12-08)
 
 Fixes from a full review: places the dashboard could lead to lost work, scans that failed under

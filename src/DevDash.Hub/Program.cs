@@ -142,7 +142,14 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 
 builder.Services.AddRazorComponents()
-    .AddInteractiveServerComponents();
+    .AddInteractiveServerComponents(circuits =>
+    {
+        // A tab whose laptop slept, or a phone that locked, comes back to the same page with what was typed in it:
+        // a half-written prompt, unsaved settings, a new key still on screen. The default keeps a dropped circuit for
+        // about three minutes. One person with a tab or two open costs little to keep overnight (PLAN.md §30).
+        circuits.DisconnectedCircuitRetentionPeriod = TimeSpan.FromHours(12);
+        circuits.DisconnectedCircuitMaxRetained = 20;
+    });
 
 var app = builder.Build();
 

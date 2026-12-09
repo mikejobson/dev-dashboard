@@ -8,42 +8,40 @@
     {
         <button type="button" class="@Class @(Blocked ? "is-disabled" : "")" aria-disabled="@(Blocked ? "true" : "false")" title="@Title" @onclick="AskAsync">@Label</button>
     }
+    <WhyNot Text="@_whyNot" />
     @if (Status.Row is { } row)
     {
-        <span class="chip @Status.Class" title="@StatusTitle(row)">@Status.Text</span>
+        <OutputChip Class="@Status.Class" Detail="@FailureOutput(row)" Title="@StatusTitle(row)">@Status.Text</OutputChip>
     }
     @if (_asking)
     {
         var machine = Machine.Machine.Hostname;
-        <div class="modal-backdrop" @onclick="Cancel">
-            <div class="modal" role="dialog" aria-modal="true" aria-label="@Heading" @onclick:stopPropagation="true">
-                <h3>@Heading</h3>
-                <dl class="kv">
-                    <dt>Machine</dt>
-                    <dd>@machine <span class="muted mono">@Machine.MachineId</span></dd>
-                    @if (Action.RepoPath is not null)
-                    {
-                        <dt>@(Action.Kind == AgentActionKind.Clone ? "Folder" : "Repo")</dt>
-                        <dd class="mono">@Action.RepoPath</dd>
-                    }
-                    <dt>Action</dt>
-                    <dd>@AgentActions.Summary(Action)</dd>
-                </dl>
-                <p>The agent on @machine does the same as this, and nothing else:</p>
-                <div class="command"><code>@AgentActions.CommandLine(Action)</code></div>
-                <p>@AgentActions.Safeguard(Action)</p>
-                @ChildContent
-                <p>It is recorded as queued by <strong>@_login</strong>. If the agent has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes it expires and never runs.</p>
-                @if (_error is not null)
+        <Modal Title="@Heading" OnClose="Cancel">
+            <dl class="kv">
+                <dt>Machine</dt>
+                <dd>@machine <span class="muted mono">@Machine.MachineId</span></dd>
+                @if (Action.RepoPath is not null)
                 {
-                    <div class="banner danger">@_error</div>
+                    <dt>@(Action.Kind == AgentActionKind.Clone ? "Folder" : "Repo")</dt>
+                    <dd class="mono">@Action.RepoPath</dd>
                 }
-                <div class="modal-actions">
-                    <button type="button" @onclick="Cancel">Cancel</button>
-                    <button type="button" class="primary" disabled="@_busy" @onclick="ConfirmAsync">@(Confirm ?? Label)</button>
-                </div>
+                <dt>Action</dt>
+                <dd>@AgentActions.Summary(Action)</dd>
+            </dl>
+            <p>The agent on @machine does the same as this, and nothing else:</p>
+            <div class="command"><code>@AgentActions.CommandLine(Action)</code></div>
+            <p>@AgentActions.Safeguard(Action)</p>
+            @ChildContent
+            <p>It is recorded as queued by <strong>@_login</strong>. If the agent has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes it expires and never runs.</p>
+            @if (_error is not null)
+            {
+                <div class="banner danger">@_error</div>
+            }
+            <div class="modal-actions">
+                <button type="button" @onclick="Cancel">Cancel</button>
+                <button type="button" class="primary" disabled="@_busy" @onclick="ConfirmAsync">@(Confirm ?? Label)</button>
             </div>
-        </div>
+        </Modal>
     }
 </span>
 
@@ -68,11 +66,18 @@
 
     [Parameter] public string Class { get; set; } = "run";
 
+    /// <summary>
+    /// Queue it on the click, without the dialog. Only for an action that changes nothing on disk and only opens a
+    /// window (Open in T3), the same rule as the command palette and the Refresh buttons (PLAN.md §30).
+    /// </summary>
+    [Parameter] public bool Direct { get; set; }
+
     /// <summary>Extra lines for the dialog.</summary>
     [Parameter] public RenderFragment? ChildContent { get; set; }
 
     private bool _asking;
     private bool _busy;
+    private string? _whyNot;
     private string _login = "";
     private string? _error;
 
@@ -85,7 +90,11 @@
 
     private string Heading => Ask ?? $"{Label}?";
 
-    private string Title => Availability.WhyNot ?? BlockedBy ?? $"{What ?? AgentActions.Summary(Action)}. You confirm first.";
+    private string Title => Availability.WhyNot ?? BlockedBy ?? $"{What ?? AgentActions.Summary(Action)}.{(Direct ? "" : " You confirm first.")}";
+
+    /// <summary>What the agent said when it failed or the action expired; opens beside the chip.</summary>
+    private static string? FailureOutput(AgentActionEntity row) =>
+        row.Status is AgentActionStatus.Failed or AgentActionStatus.Expired && !string.IsNullOrWhiteSpace(row.Output) ? row.Output : null;
 
     private static string StatusTitle(AgentActionEntity row) =>
         row.Status is AgentActionStatus.Failed or AgentActionStatus.Expired && !string.IsNullOrWhiteSpace(row.Output)
@@ -96,12 +105,35 @@
     {
         if (Blocked)
         {
+            // Said beside the button: the tooltip alone is out of reach on a phone or from the keyboard.
+            _whyNot = _whyNot is null ? Availability.WhyNot ?? BlockedBy : null;
             return;
         }
 
+        _whyNot = null;
         _login = await Board.LoginAsync();
         _error = null;
-        _asking = true;
+        if (!Direct)
+        {
+            _asking = true;
+            return;
+        }
+
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            // Said beside the button, as a blocked one is: there is no dialog to put it in.
+            _whyNot = await Board.QueueAsync(Machine.MachineId, Action) is { } error ? "Could not ask: " + error : null;
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private void Cancel()

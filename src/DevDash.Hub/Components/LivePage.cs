@@ -1,5 +1,6 @@
 using DevDash.Hub.Services;
 using Microsoft.AspNetCore.Components;
+using Microsoft.JSInterop;
 
 namespace DevDash.Hub.Components;
 
@@ -17,6 +18,11 @@ public abstract class LivePage : ComponentBase, IDisposable
     [Inject] protected DashboardNotifier Notifier { get; set; } = default!;
 
     [Inject] protected TimeProvider Time { get; set; } = default!;
+
+    [Inject] private ILogger<LivePage> Log { get; set; } = default!;
+
+    /// <summary>Where a failed refresh is reported, for the layout to show. Absent outside MainLayout (a test rendering a page on its own).</summary>
+    [CascadingParameter] public LiveStatus? Live { get; set; }
 
     protected bool Loaded { get; private set; }
 
@@ -86,23 +92,51 @@ public abstract class LivePage : ComponentBase, IDisposable
 
         _ = InvokeAsync(async () =>
         {
-            try
-            {
-                await Task.Delay(200);
-                Interlocked.Exchange(ref _reloadQueued, 0);
-                if (!_disposed)
-                {
-                    await LoadAsync();
-                    StateHasChanged();
-                }
-            }
-            catch (Exception)
-            {
-                // The circuit went away mid-refresh; nothing to update.
-                Interlocked.Exchange(ref _reloadQueued, 0);
-            }
+            await Task.Delay(200);
+            Interlocked.Exchange(ref _reloadQueued, 0);
+            await RefreshAsync();
         });
     }
+
+    /// <summary>
+    /// Loads again after a change, or when "Try again" is pressed. A page or circuit that has gone away is nothing to
+    /// report; anything else is logged and shown, and the page keeps what it last loaded.
+    /// </summary>
+    internal async Task RefreshAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            await LoadAsync();
+            StateHasChanged();
+            Live?.Clear();
+        }
+        catch (Exception ex) when (_disposed || IsDisconnect(ex))
+        {
+            // The circuit went away mid-refresh; nothing to update.
+        }
+        catch (Exception ex)
+        {
+            Log.LogError(ex, "Refreshing {Page} failed", GetType().Name);
+            Live?.Fail(Now, ex.Message, RefreshAsync);
+            try
+            {
+                StateHasChanged();
+            }
+            catch (Exception again) when (IsDisconnect(again) || again is InvalidOperationException)
+            {
+                // Nothing to draw on.
+            }
+        }
+    }
+
+    /// <summary>What a refresh throws when the browser or the circuit has gone, rather than because loading failed.</summary>
+    internal static bool IsDisconnect(Exception ex) =>
+        ex is JSDisconnectedException or ObjectDisposedException or TaskCanceledException or OperationCanceledException;
 
     public void Dispose()
     {

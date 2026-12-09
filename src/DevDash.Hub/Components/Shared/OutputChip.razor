@@ -1,0 +1,28 @@
+@* A status chip whose detail (what an agent reported when something failed) opens beside it on a click or tap,
+   rather than living only in a tooltip that phones and keyboards cannot reach. A plain chip when there is no detail. *@
+@if (string.IsNullOrWhiteSpace(Detail))
+{
+    <span class="chip @Class" title="@Title">@ChildContent</span>
+}
+else
+{
+    <button type="button" class="chip chip-toggle @Class" aria-expanded="@(_open ? "true" : "false")" title="@(_open ? "Hide what was reported" : Detail)" @onclick="() => _open = !_open">@ChildContent</button>
+    @if (_open)
+    {
+        <div class="sub chip-output">@Detail</div>
+    }
+}
+
+@code {
+    [Parameter] public string Class { get; set; } = "";
+
+    /// <summary>What the agent reported; opens on a click.</summary>
+    [Parameter] public string? Detail { get; set; }
+
+    /// <summary>The tooltip when there is no detail ("Queued by me at 10:42").</summary>
+    [Parameter] public string? Title { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private bool _open;
+}

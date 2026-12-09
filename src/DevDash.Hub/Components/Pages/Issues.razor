@@ -28,6 +28,11 @@
 {
     <div class="banner info">GitHub polling is switched off, so no issues are listed.</div>
 }
+else if (_snapshot.PolledAt is null && !GitHub.HasData && GitHub.Status.LastError is { } githubError)
+{
+    @* Not "waiting": with no token (or a refused one) the first poll never comes, and the GitHub page says why. *@
+    <div class="banner danger">No issues can be listed until GitHub answers. The last GitHub poll failed: @githubError <a href="github">GitHub page →</a></div>
+}
 else if (_snapshot.PolledAt is null)
 {
     <div class="banner info">@(GitHub.HasData ? "Waiting for the first issue poll…" : "Waiting for the first GitHub poll, which says which repos to look at…")</div>

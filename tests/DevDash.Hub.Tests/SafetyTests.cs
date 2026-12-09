@@ -162,7 +162,8 @@ public class SafetyTests
         Assert.Equal(3, Regex.Matches(html, @"<button type=""button"" class=""danger is-disabled"" aria-disabled=""true""[^>]*>Remove</button>").Count);
         Assert.Contains("Agent actions are off on laptop-host. Start its agent with --enable-actions to allow this.", html);
         Assert.DoesNotContain("safe project</button>", html);
-        Assert.Contains("Nothing can be removed from here right now.", html);
+        // The reason is written out, not only in a tooltip (PLAN.md §30).
+        Assert.Contains("Nothing can be removed from here right now: Agent actions are off on", html);
 
         // The worktree is listed under its main repo's name and flagged as finished with.
         Assert.Contains("A linked worktree of notes", html);

@@ -198,7 +198,22 @@ else
                             }
                         </td>
                         <td class="right cell-buttons">
-                            <button type="button" class="danger" title="Remove this machine's data from the hub. It reappears if its agent reports again." @onclick="() => ForgetAsync(machine.MachineId)">Forget</button>
+                            <ConfirmButton Label="Forget" Ask="@($"Forget {machine.Machine.Hostname}?")" Confirm="@($"Forget {machine.Machine.Hostname}")"
+                                           Tooltip="Remove this machine's data from the hub. It reappears if its agent reports again. You confirm first."
+                                           OnConfirm="() => ForgetAsync(machine.MachineId)">
+                                <p>
+                                    The hub deletes everything it holds about @machine.Machine.Hostname: its last scan, and <strong>its history</strong>
+                                    (the daily disk, at-risk and unpushed figures on the History page). That history cannot be brought back.
+                                </p>
+                                <p>
+                                    Nothing on the machine changes, and its API key still works. If its agent reports again, the machine comes back
+                                    with a fresh scan and its history starts again from that day.
+                                    @if (!online)
+                                    {
+                                        <span>It was last seen @Fmt.Ago(machine.LastSeenAt, Now).</span>
+                                    }
+                                </p>
+                            </ConfirmButton>
                         </td>
                     </tr>
                 }
@@ -209,34 +224,31 @@ else
 
 @if (_asking.Count > 0 && Releases.Current is { } target)
 {
-    <div class="modal-backdrop" @onclick="Cancel">
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="update-agents" @onclick:stopPropagation="true">
-            <h3 id="update-agents">Update @(_asking.Count == 1 ? $"the agent on {_asking[0].Machine.Hostname}" : $"{_asking.Count} agents") to @target.Version?</h3>
-            <dl class="kv">
-                @foreach (var machine in _asking)
-                {
-                    <dt>@machine.Machine.Hostname</dt>
-                    <dd><span class="mono">@machine.Machine.AgentVersion → @target.Version</span> <span class="muted mono">@machine.MachineId</span></dd>
-                }
-            </dl>
-            <p>Each agent is asked to run exactly this, and nothing else:</p>
-            <div class="command"><code>@AgentActions.CommandLine(AgentAction.UpdateAgent(target.Version))</code></div>
-            <p>
-                The hub sends only the version number. The agent downloads the release from GitHub itself, checks its signature against the key it was built with
-                and its checksum, runs the new program once to see that it starts, then swaps it in and restarts. If the new version has not reported back here
-                within a few minutes, the agent puts the previous one back and says so on this page.
-            </p>
-            <p>It is recorded as queued by <strong>@_login</strong>. An agent that has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes never runs it.</p>
-            @if (_error is not null)
+    <Modal Title="@($"Update {(_asking.Count == 1 ? $"the agent on {_asking[0].Machine.Hostname}" : $"{_asking.Count} agents")} to {target.Version}?")" OnClose="Cancel">
+        <dl class="kv">
+            @foreach (var machine in _asking)
             {
-                <div class="banner danger">@_error</div>
+                <dt>@machine.Machine.Hostname</dt>
+                <dd><span class="mono">@machine.Machine.AgentVersion → @target.Version</span> <span class="muted mono">@machine.MachineId</span></dd>
             }
-            <div class="modal-actions">
-                <button type="button" @onclick="Cancel">Cancel</button>
-                <button type="button" class="primary" disabled="@_busy" @onclick="ConfirmAsync">Update @(_asking.Count == 1 ? _asking[0].Machine.Hostname : $"{_asking.Count} agents")</button>
-            </div>
+        </dl>
+        <p>Each agent is asked to run exactly this, and nothing else:</p>
+        <div class="command"><code>@AgentActions.CommandLine(AgentAction.UpdateAgent(target.Version))</code></div>
+        <p>
+            The hub sends only the version number. The agent downloads the release from GitHub itself, checks its signature against the key it was built with
+            and its checksum, runs the new program once to see that it starts, then swaps it in and restarts. If the new version has not reported back here
+            within a few minutes, the agent puts the previous one back and says so on this page.
+        </p>
+        <p>It is recorded as queued by <strong>@_login</strong>. An agent that has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes never runs it.</p>
+        @if (_error is not null)
+        {
+            <div class="banner danger">@_error</div>
+        }
+        <div class="modal-actions">
+            <button type="button" @onclick="Cancel">Cancel</button>
+            <button type="button" class="primary" disabled="@_busy" @onclick="ConfirmAsync">Update @(_asking.Count == 1 ? _asking[0].Machine.Hostname : $"{_asking.Count} agents")</button>
         </div>
-    </div>
+    </Modal>
 }
 
 <AgentHealth Machines="_machines" Now="Now" />
@@ -523,7 +535,14 @@ else
                     <td class="right cell-buttons">
                         @if (key.RevokedAt is null)
                         {
-                            <button type="button" class="danger" @onclick="() => RevokeAsync(key.Id)">Revoke</button>
+                            <ConfirmButton Label="Revoke" Ask="@($"Revoke the key “{key.Label}”?")" Confirm="Revoke key"
+                                           Tooltip="Stop this key working. You confirm first." OnConfirm="() => RevokeAsync(key.Id)">
+                                <p>
+                                    @(key.MachineId is { } keyMachine ? $"The agent on {HostOf(keyMachine)}" : "Any agent that uses it")
+                                    is refused from its next report: it shows as offline here and takes no actions <strong>until it is given a new key</strong>.
+                                </p>
+                                <p>A revoked key cannot be turned back on. To bring that agent back, issue a new key below and put it in the agent's key file on that machine.</p>
+                            </ConfirmButton>
                         }
                         else
                         {
@@ -702,6 +721,10 @@ else
         await Keys.RevokeAsync(id);
         await LoadAsync();
     }
+
+    /// <summary>A machine's name for a key bound to it, or its id when it has not reported.</summary>
+    private string HostOf(string machineId) =>
+        _machines.FirstOrDefault(m => string.Equals(m.MachineId, machineId, StringComparison.OrdinalIgnoreCase))?.Machine.Hostname ?? machineId;
 
     private async Task ForgetAsync(string machineId)
     {

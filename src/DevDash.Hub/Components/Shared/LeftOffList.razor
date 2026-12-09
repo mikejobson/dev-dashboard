@@ -61,8 +61,7 @@ else
                     <div class="leftoff-actions">
                         @if (ShowActions && clone.Machine.Machine.T3 is not null && clone.Entry.Kind == EntryKind.GitRepo)
                         {
-                            <ActionButton Machine="clone.Machine" Action="AgentAction.OpenInT3(clone.Entry.Path)" Label="Open in T3" Class="chip-btn"
-                                          Ask="@($"Open {clone.DisplayName} in T3 Code on {machine}?")" Confirm="Open"
+                            <ActionButton Machine="clone.Machine" Action="AgentAction.OpenInT3(clone.Entry.Path)" Label="Open in T3" Class="chip-btn" Direct="true"
                                           What="@($"Open {clone.Entry.Path} in the T3 Code app on {machine}")" />
                         }
                         <button type="button" class="chip-btn" data-copy="@cd" title="Copy: @cd">cd</button>

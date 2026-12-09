@@ -88,7 +88,9 @@ exist, inside a scan root, from a URL that project had as a remote. The hub chec
 record, and the agent against its own: it only clones a URL it recorded when it removed that folder,
 or one a repository it scans already uses. So the hub cannot make an agent clone an arbitrary URL.
 A project that comes back (re-cloned, or dragged out of the trash) leaves the list; **Forget** drops
-an entry without touching anything.
+an entry without touching anything on the machine, after asking. For an archived project the entry is
+the hub's only record of the archive, so forgetting it also drops its **Restore** button; the dialog
+says where the archive file is, and it stays there.
 
 To send removed projects somewhere other than the system trash, set
 `"Agent": { "Actions": { "TrashDirectory": "/path/on/the/same/volume" } }`. A removal is a rename,

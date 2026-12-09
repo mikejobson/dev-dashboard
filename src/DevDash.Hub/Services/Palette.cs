@@ -23,7 +23,8 @@ public enum PaletteCommand
 
     /// <summary>
     /// Open <see cref="PaletteItem.T3Path"/> in the T3 Code app on <see cref="PaletteItem.T3Machine"/>. It only
-    /// opens a window, so it is queued (and recorded, with who asked) without a confirmation, like a refresh.
+    /// opens a window, so it is queued (and recorded, with who asked) without a confirmation, like a refresh, and
+    /// as the Open in T3 buttons on the pages do (PLAN.md §30).
     /// </summary>
     OpenInT3,
 }
@@ -88,6 +89,7 @@ public static class Palette
         Page("history", "History", "history", "Disk, at-risk work and unpushed commits over time", "trends", "charts", "growth", "since yesterday"),
         Page("disk", "Disk", "disk", "Developer caches outside your repos, and what cleaning them frees", "caches", "space", "nuget", "npm", "docker", "xcode", "clean"),
         Page("machines", "Machines", "machines", "Agents, toolchains, actions and API keys", "agents", "keys", "toolchains", "sdks"),
+        Page("claude", "Claude / MCP", "claude", "Tokens that let Claude read this dashboard through its MCP server", "mcp", "tokens", "claude code", "ai"),
     ];
 
     private static PaletteItem Page(string id, string title, string url, string detail, params string[] keywords) =>

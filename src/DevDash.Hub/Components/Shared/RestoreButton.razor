@@ -6,6 +6,7 @@
     {
         <button type="button" class="run @(WhyNot is null ? "" : "is-disabled")" aria-disabled="@(WhyNot is null ? "false" : "true")" title="@(WhyNot ?? $"Unpack the archive on {Machine.Machine.Hostname}. You choose the folder and confirm first.")" @onclick="Ask">Restore</button>
     }
+    <WhyNot Text="@_whyNot" />
     @if (Status.Row is { } row)
     {
         <span class="chip @Status.Class" title="@(string.IsNullOrWhiteSpace(row.Output) ? $"Queued by {row.QueuedBy} at {Fmt.Date(row.QueuedAt)}" : row.Output)">restore @Status.Text</span>
@@ -19,43 +20,40 @@
         var t = Item.Tombstone;
         var manifest = Item.Manifest;
         var host = Machine.Machine.Hostname;
-        <div class="modal-backdrop" @onclick="Cancel">
-            <div class="modal" role="dialog" aria-modal="true" aria-labelledby="restore-@t.Id" @onclick:stopPropagation="true">
-                <h3 id="restore-@t.Id">Restore @t.Name on @host?</h3>
-                <dl class="kv">
-                    <dt>Archive</dt>
-                    <dd class="mono">@t.ArchivePath</dd>
-                    <dt>SHA-256</dt>
-                    <dd class="mono" title="@t.ArchiveSha256">@t.ArchiveSha256?[..16]…</dd>
-                    @if (manifest is not null)
+        <Modal Title="@($"Restore {t.Name} on {host}?")" OnClose="Cancel">
+            <dl class="kv">
+                <dt>Archive</dt>
+                <dd class="mono">@t.ArchivePath</dd>
+                <dt>SHA-256</dt>
+                <dd class="mono" title="@t.ArchiveSha256">@t.ArchiveSha256?[..16]…</dd>
+                @if (manifest is not null)
+                {
+                    <dt>Holds</dt>
+                    <dd>@Fmt.Count(manifest.FileCount, "file"), @Fmt.Size(manifest.TotalBytes) <span class="muted">· archived @Fmt.Ago(manifest.CreatedAt, DateTimeOffset.UtcNow) from @manifest.SourcePath</span></dd>
+                    @if (manifest.HeadSha is not null)
                     {
-                        <dt>Holds</dt>
-                        <dd>@Fmt.Count(manifest.FileCount, "file"), @Fmt.Size(manifest.TotalBytes) <span class="muted">· archived @Fmt.Ago(manifest.CreatedAt, DateTimeOffset.UtcNow) from @manifest.SourcePath</span></dd>
-                        @if (manifest.HeadSha is not null)
-                        {
-                            <dt>Was at</dt>
-                            <dd>@(manifest.HeadBranch ?? "detached HEAD") <span class="mono">@Fmt.Sha(manifest.HeadSha)</span></dd>
-                        }
+                        <dt>Was at</dt>
+                        <dd>@(manifest.HeadBranch ?? "detached HEAD") <span class="mono">@Fmt.Sha(manifest.HeadSha)</span></dd>
                     }
-                </dl>
-                <label for="restore-target-@t.Id"><strong>Restore into</strong> (a folder that does not exist, in one of @host's scan roots)</label>
-                <input id="restore-target-@t.Id" type="text" class="restore-target" @bind="_target" @bind:event="oninput" spellcheck="false" />
-                @if (manifest is { ExcludedBuildOutput.Count: > 0 })
-                {
-                    <p class="muted small">Build output was not archived and needs rebuilding: @string.Join(", ", manifest.ExcludedBuildOutput.Take(8))@(manifest.ExcludedBuildOutput.Count > 8 ? $" and {manifest.ExcludedBuildOutput.Count - 8} more" : "").</p>
                 }
-                <p>@AgentActions.Safeguard(AgentAction.RestoreArchive(t.ArchivePath ?? "/", t.ArchiveSha256 ?? "", "/"))</p>
-                <p>It is recorded as queued by <strong>@_login</strong>. If the agent has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes it expires and never runs.</p>
-                @if (_error is not null)
-                {
-                    <div class="banner danger">@_error</div>
-                }
-                <div class="modal-actions">
-                    <button type="button" @onclick="Cancel">Cancel</button>
-                    <button type="button" class="primary" disabled="@(_busy || string.IsNullOrWhiteSpace(_target))" @onclick="ConfirmAsync">Restore on @host</button>
-                </div>
+            </dl>
+            <label for="restore-target-@t.Id"><strong>Restore into</strong> (a folder that does not exist, in one of @host's scan roots)</label>
+            <input id="restore-target-@t.Id" type="text" class="restore-target" @bind="_target" @bind:event="oninput" spellcheck="false" />
+            @if (manifest is { ExcludedBuildOutput.Count: > 0 })
+            {
+                <p class="muted small">Build output was not archived and needs rebuilding: @string.Join(", ", manifest.ExcludedBuildOutput.Take(8))@(manifest.ExcludedBuildOutput.Count > 8 ? $" and {manifest.ExcludedBuildOutput.Count - 8} more" : "").</p>
+            }
+            <p>@AgentActions.Safeguard(AgentAction.RestoreArchive(t.ArchivePath ?? "/", t.ArchiveSha256 ?? "", "/"))</p>
+            <p>It is recorded as queued by <strong>@_login</strong>. If the agent has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes it expires and never runs.</p>
+            @if (_error is not null)
+            {
+                <div class="banner danger">@_error</div>
+            }
+            <div class="modal-actions">
+                <button type="button" @onclick="Cancel">Cancel</button>
+                <button type="button" class="primary" disabled="@(_busy || string.IsNullOrWhiteSpace(_target))" @onclick="ConfirmAsync">Restore on @host</button>
             </div>
-        </div>
+        </Modal>
     }
 </span>
 
@@ -65,6 +63,7 @@
     [Parameter, EditorRequired] public MachineView Machine { get; set; } = default!;
 
     private bool _asking;
+    private string? _whyNot;
     private bool _busy;
     private string _target = "";
     private string _login = "";
@@ -77,10 +76,13 @@
 
     private async Task Ask()
     {
-        if (WhyNot is not null)
+        if (WhyNot is { } why)
         {
+            _whyNot = _whyNot is null ? why : null;
             return;
         }
+
+        _whyNot = null;
 
         _login = await Board.LoginAsync();
         _error = null;

@@ -20,11 +20,21 @@ document.addEventListener('click', async (event) => {
         area.remove();
     }
 
-    const label = button.textContent;
+    // The label to go back to is kept on the button, so a second click while it says "Copied" does not
+    // make "Copied" the label for good; each click restarts the one timer.
+    if (!button.classList.contains('copied')) {
+        button.dataset.copyLabel = button.textContent;
+    }
+    clearTimeout(timers.get(button));
     button.classList.add('copied');
     button.textContent = 'Copied';
-    setTimeout(() => {
+    timers.set(button, setTimeout(() => {
+        timers.delete(button);
         button.classList.remove('copied');
-        button.textContent = label;
-    }, 1400);
+        button.textContent = button.dataset.copyLabel ?? button.textContent;
+        delete button.dataset.copyLabel;
+    }, 1400));
 });
+
+// The pending "back to the label" timer of each button that says "Copied".
+const timers = new WeakMap();

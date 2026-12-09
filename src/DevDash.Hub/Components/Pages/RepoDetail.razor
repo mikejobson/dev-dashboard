@@ -35,7 +35,7 @@ else
         <div class="chips">
             @if (_targets.Count > 0)
             {
-                <RefreshButton Availability="AllAvailability" Status="AllStatus" What="@AllWhat" OnRefresh="() => RefreshAsync(_targets)" />
+                <RefreshButton Availability="AllAvailability" Live="() => AllStatus" What="@AllWhat" OnRefresh="() => RefreshAsync(_targets)" />
             }
             @if (_row.GitHub is { } gh)
             {
@@ -100,7 +100,7 @@ else
             {
                 <ActionButton Machine="target.Machine" Action="AgentAction.OpenInT3(target.Target.Entry.Path)"
                               Label="@(_t3Open.Count == 1 ? "Open in T3" : $"Open in T3 · {target.Machine.Machine.Hostname}{(_t3Open.Count(t => t.Machine.MachineId == target.Machine.MachineId) > 1 ? " · " + target.Target.DisplayName : "")}")"
-                              Ask="@($"Open {target.Target.DisplayName} in T3 Code on {target.Machine.Machine.Hostname}?")" Confirm="Open" Class="run"
+                              Direct="true" Class="run"
                               What="@($"Open {target.Target.Entry.Path} in the T3 Code app on {target.Machine.Machine.Hostname}")" />
             }
         </div>
@@ -141,7 +141,8 @@ else
 
     @if (_row.Issues.Count > 0)
     {
-        <h2>Open issues <span class="muted small">@_row.Issues.Count</span></h2>
+        @* GitHub's issues assigned to me or mentioning me, not every open issue: the Issues page has those. *@
+        <h2>My issues <span class="muted small">@_row.Issues.Count · assigned to you or mentioning you · <a href="issues">every open issue →</a></span></h2>
         <div class="table-wrap">
             <table class="stack">
                 <tbody>
@@ -174,8 +175,8 @@ else
                 @foreach (var clone in _row.Clones)
                 {
                     var target = RefreshTargets.For(clone);
-                    <tr @key="(clone.Machine.MachineId, clone.Entry.Path)" class="@(clone.IsLinkedWorktree ? "worktree-child" : "")">
-                        <td class="nowrap cell-main"><a class="title-link" href="machines#machine-@clone.Machine.MachineId">@clone.Machine.Machine.Hostname</a></td>
+                    <tr @key="(clone.Machine.MachineId, clone.Entry.Path)" class="@(clone.IsLinkedWorktree ? "worktree-child" : "") @Presence.RowClass(ServerSnapshots, clone.Machine)">
+                        <td class="nowrap cell-main"><a class="title-link" href="machines#machine-@clone.Machine.MachineId">@clone.Machine.Machine.Hostname</a> <OfflineNote Machine="clone.Machine" /></td>
                         <td data-label="Path" class="mono path">@(clone.IsLinkedWorktree ? "↳ " : "")@clone.Entry.Path</td>
                         <td data-label="State">
                             <div>
@@ -211,7 +212,7 @@ else
                         <td class="right cell-buttons cell-refresh">
                             @if (target is not null)
                             {
-                                <RefreshButton Compact="true" Availability="Refreshes.For(clone.Machine)" Status="Refreshes.StatusOf(target)"
+                                <RefreshButton Compact="true" Availability="Refreshes.For(clone.Machine)" Live="() => Refreshes.StatusOf(target)"
                                                What="@($"Rescan {clone.Entry.Name} on {clone.Machine.Machine.Hostname} now")" OnRefresh="() => RefreshAsync([target])" />
                             }
                             @if (!clone.IsLinkedWorktree && (clone.Machine.Machine.Archive is not null || clone.Machine.Machine.AcceptsArchiveProject)
@@ -581,8 +582,8 @@ else
 
     private async Task RefreshAsync(IReadOnlyList<RefreshTarget> targets)
     {
+        // The buttons count "Refreshed 3 s ago" themselves; the page is drawn again when the agent reports.
         await Refreshes.QueueAsync(targets);
-        TickWhile(() => Refreshes.Ticking);
     }
 
     private IReadOnlyDictionary<DateOnly, int> _activity = new Dictionary<DateOnly, int>();
@@ -613,9 +614,15 @@ else
         .GroupBy(c => (c.Machine.MachineId, c.Git!.CommonDir ?? c.Entry.Path))
         .Select(g => g.OrderBy(c => c.Git!.IsLinkedWorktree).First());
 
+    // The repo LoadAsync last loaded. The first load runs before this does; only a different repo loads again.
+    private string? _loadedKey;
+
+    /// <summary>How many times the page has loaded, for tests.</summary>
+    internal int Loads { get; private set; }
+
     protected override async Task OnParametersSetAsync()
     {
-        if (Loaded)
+        if (Loaded && !string.Equals(Key, _loadedKey, StringComparison.Ordinal))
         {
             await LoadAsync();
         }
@@ -629,6 +636,8 @@ else
 
     protected override async Task LoadAsync()
     {
+        _loadedKey = Key;
+        Loads++;
         _row = string.IsNullOrEmpty(Key) ? null : await Catalog.FindAsync(Key);
         var notes = await Notes.GetAsync();
         _note = _row is null ? RepoNote.None("") : notes.For(_row.Key);
@@ -643,7 +652,6 @@ else
         _t3Rows = _row is null ? [] : T3View.ForRepo(_row, await Starts.RecentAsync());
         _t3Targets = _row is null ? [] : Starts.Targets(_row);
         _t3Open = _row is null ? [] : Starts.OpenTargets(_row);
-        TickWhile(() => Refreshes.Ticking);
         if (_row is null)
         {
             _findings = [];

@@ -61,6 +61,7 @@ else
                     else
                     {
                         <span>@group.Title</span>
+                        <OfflineNote Machine="group.Rows[0].Machine" />
                     }
                     <span class="muted small">@Fmt.Count(group.Rows.Count, "working tree")</span>
                 </h3>
@@ -72,7 +73,7 @@ else
                         <tbody>
                             @foreach (var row in group.Rows)
                             {
-                                <tr @key="(row.Machine.MachineId, row.Entry.Path)">
+                                <tr @key="(row.Machine.MachineId, row.Entry.Path)" class="@Presence.RowClass(Snapshots, row.Machine)">
                                     @Where(row, Grouping == SafetyGrouping.Repo)
                                     <td data-label="Only here">@Reasons(row.Safety.Reasons)</td>
                                     <td data-label="Oldest" class="right nowrap sub @(row.Safety.OldestRiskAt is null ? "blank" : "")" title="@Fmt.Date(row.Safety.OldestRiskAt)">@(row.Safety.OldestRiskAt is { } oldest ? RepoSafety.Age(Now, oldest) : "")</td>
@@ -105,7 +106,7 @@ else
             }
             else if (_removable.Count > 0)
             {
-                <span class="muted small" title="@BulkWhyNot">Nothing can be removed from here right now.</span>
+                <span class="muted small">Nothing can be removed from here right now: @BulkWhyNot</span>
             }
         </span>
     </div>
@@ -124,7 +125,7 @@ else
                 <tbody>
                     @foreach (var row in _removable)
                     {
-                        <tr @key="(row.Machine.MachineId, row.Entry.Path)">
+                        <tr @key="(row.Machine.MachineId, row.Entry.Path)" class="@Presence.RowClass(Snapshots, row.Machine)">
                             @Where(row, false, showMachine: true)
                             <td data-label="State">
                                 <div>
@@ -153,7 +154,11 @@ else
                                 @if (!status.InFlight)
                                 {
                                     <button type="button" class="danger @(can.Available ? "" : "is-disabled")" aria-disabled="@(can.Available ? "false" : "true")"
-                                            title="@(can.WhyNot ?? RemoveTitle(row))" @onclick="() => AskAsync([row])">Remove</button>
+                                            title="@(can.WhyNot ?? RemoveTitle(row))" @onclick="() => RemoveClickedAsync(row, can)">Remove</button>
+                                    @if (_whyNot is { } whyNot && whyNot.Row == row)
+                                    {
+                                        <WhyNot Text="@whyNot.Text" />
+                                    }
                                 }
                                 @if (status.Row is { } action)
                                 {
@@ -199,7 +204,7 @@ else
                     <tbody>
                         @foreach (var row in _unclear)
                         {
-                            <tr @key="(row.Machine.MachineId, row.Entry.Path)">
+                            <tr @key="(row.Machine.MachineId, row.Entry.Path)" class="@Presence.RowClass(Snapshots, row.Machine)">
                                 @Where(row, false, showMachine: true)
                                 <td data-label="Why">@Reasons(row.Safety.Reasons)</td>
                                 <td data-label="Last touched" class="cell-when right nowrap sub" title="@Fmt.Date(row.Safety.LastTouchedAt)">@Fmt.Ago(row.Safety.LastTouchedAt, Now)</td>
@@ -217,91 +222,88 @@ else
 @if (_asking.Count > 0)
 {
     var single = _asking.Count == 1 ? _asking[0] : null;
-    <div class="modal-backdrop" @onclick="Cancel">
-        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="remove-projects" @onclick:stopPropagation="true">
-            <h3 id="remove-projects">@(single is not null ? $"Remove {single.RepoName} from {single.Machine.Machine.Hostname}?" : $"Remove {Fmt.Count(_asking.Count, "safe project")}?")</h3>
-            @if (single is not null)
+    <Modal Title="@(single is not null ? $"Remove {single.RepoName} from {single.Machine.Machine.Hostname}?" : $"Remove {Fmt.Count(_asking.Count, "safe project")}?")" OnClose="Cancel">
+        @if (single is not null)
+        {
+            <dl class="kv">
+                <dt>Machine</dt>
+                <dd>@single.Machine.Machine.Hostname <span class="muted mono">@single.Machine.MachineId</span></dd>
+                <dt>Folder</dt>
+                <dd class="mono">@single.Entry.Path</dd>
+                <dt>Frees</dt>
+                <dd>@(single.Safety.FreedBytes is { } freed ? Fmt.Size(freed) : "not measured yet")</dd>
+                <dt>Last touched</dt>
+                <dd>@Fmt.Ago(single.Safety.LastTouchedAt, Now)</dd>
+            </dl>
+            <p><strong>Why it is safe.</strong> @(single.Safety.IsLinkedWorktree ? WorktreeWhy : single.Safety.Reasons.Count == 0 ? SafeWhy : CaveatsWhy)</p>
+            @if (single.Safety.Reasons.Count > 0)
             {
-                <dl class="kv">
-                    <dt>Machine</dt>
-                    <dd>@single.Machine.Machine.Hostname <span class="muted mono">@single.Machine.MachineId</span></dd>
-                    <dt>Folder</dt>
-                    <dd class="mono">@single.Entry.Path</dd>
-                    <dt>Frees</dt>
-                    <dd>@(single.Safety.FreedBytes is { } freed ? Fmt.Size(freed) : "not measured yet")</dd>
-                    <dt>Last touched</dt>
-                    <dd>@Fmt.Ago(single.Safety.LastTouchedAt, Now)</dd>
-                </dl>
-                <p><strong>Why it is safe.</strong> @(single.Safety.IsLinkedWorktree ? WorktreeWhy : single.Safety.Reasons.Count == 0 ? SafeWhy : CaveatsWhy)</p>
-                @if (single.Safety.Reasons.Count > 0)
-                {
-                    @Reasons(single.Safety.Reasons)
-                }
-                @if (Caveats(single) is { Count: > 0 } caveats)
-                {
-                    <p>Those are not build output, and they go with the folder. Tick each one to say it can go:</p>
-                    <ul class="caveats">
-                        @foreach (var caveat in caveats)
+                @Reasons(single.Safety.Reasons)
+            }
+            @if (Caveats(single) is { Count: > 0 } caveats)
+            {
+                <p>Those are not build output, and they go with the folder. Tick each one to say it can go:</p>
+                <ul class="caveats">
+                    @foreach (var caveat in caveats)
+                    {
+                        <li>
+                            <label><input type="checkbox" checked="@_ticked.Contains(caveat)" @onchange="e => Tick(caveat, e.Value is true)" /> <span class="mono">@caveat</span></label>
+                        </li>
+                    }
+                    @if (single.Safety.Caveats.Sum(c => c.Count ?? 0) - caveats.Count is > 0 and var more)
+                    {
+                        <li>
+                            <label><input type="checkbox" checked="@_tickedRest" @onchange="e => _tickedRest = e.Value is true" /> and @more more that the agent did not list</label>
+                        </li>
+                    }
+                </ul>
+            }
+        }
+        else
+        {
+            <div class="table-wrap remove-list">
+                <table>
+                    <tbody>
+                        @foreach (var row in _asking)
                         {
-                            <li>
-                                <label><input type="checkbox" checked="@_ticked.Contains(caveat)" @onchange="e => Tick(caveat, e.Value is true)" /> <span class="mono">@caveat</span></label>
-                            </li>
+                            <tr @key="(row.Machine.MachineId, row.Entry.Path)">
+                                <td><strong>@row.RepoName</strong> <span class="muted small">@row.Machine.Machine.Hostname</span><div class="sub mono path">@row.Entry.Path</div></td>
+                                <td class="right nowrap sub">@(row.Safety.FreedBytes is { } freed ? Fmt.Size(freed) : "not measured")</td>
+                            </tr>
                         }
-                        @if (single.Safety.Caveats.Sum(c => c.Count ?? 0) - caveats.Count is > 0 and var more)
-                        {
-                            <li>
-                                <label><input type="checkbox" checked="@_tickedRest" @onchange="e => _tickedRest = e.Value is true" /> and @more more that the agent did not list</label>
-                            </li>
-                        }
-                    </ul>
-                }
+                    </tbody>
+                    <tfoot>
+                        <tr><td class="right muted">Total</td><td class="right nowrap"><strong>@Fmt.Size(_asking.Sum(r => r.FreedBytes))</strong></td></tr>
+                    </tfoot>
+                </table>
+            </div>
+            <p><strong>Why they are safe.</strong> @SafeWhy</p>
+        }
+        <p>
+            @if (single is { Safety.IsLinkedWorktree: true })
+            {
+                <span>This is a linked worktree, so the agent removes it with <code>git worktree remove</code> (no <code>--force</code>). That deletes the folder; it does not go to the trash. Its branch stays in the main repo.</span>
             }
             else
             {
-                <div class="table-wrap remove-list">
-                    <table>
-                        <tbody>
-                            @foreach (var row in _asking)
-                            {
-                                <tr @key="(row.Machine.MachineId, row.Entry.Path)">
-                                    <td><strong>@row.RepoName</strong> <span class="muted small">@row.Machine.Machine.Hostname</span><div class="sub mono path">@row.Entry.Path</div></td>
-                                    <td class="right nowrap sub">@(row.Safety.FreedBytes is { } freed ? Fmt.Size(freed) : "not measured")</td>
-                                </tr>
-                            }
-                        </tbody>
-                        <tfoot>
-                            <tr><td class="right muted">Total</td><td class="right nowrap"><strong>@Fmt.Size(_asking.Sum(r => r.FreedBytes))</strong></td></tr>
-                        </tfoot>
-                    </table>
-                </div>
-                <p><strong>Why they are safe.</strong> @SafeWhy</p>
+                <span>
+                    @(single is null ? "Each agent" : "The agent") fetches and checks the project again first, and refuses if anything has changed since this page was drawn.
+                    Then the folder is <strong>moved to the trash</strong> on that machine (Trash, Recycle Bin or the Linux trash). Nothing is deleted: it can be dragged back out, or cloned again from the Removed list.
+                </span>
             }
-            <p>
-                @if (single is { Safety.IsLinkedWorktree: true })
-                {
-                    <span>This is a linked worktree, so the agent removes it with <code>git worktree remove</code> (no <code>--force</code>). That deletes the folder; it does not go to the trash. Its branch stays in the main repo.</span>
-                }
-                else
-                {
-                    <span>
-                        @(single is null ? "Each agent" : "The agent") fetches and checks the project again first, and refuses if anything has changed since this page was drawn.
-                        Then the folder is <strong>moved to the trash</strong> on that machine (Trash, Recycle Bin or the Linux trash). Nothing is deleted: it can be dragged back out, or cloned again from the Removed list.
-                    </span>
-                }
-            </p>
-            <p>It is recorded as queued by <strong>@_login</strong>. If the agent has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes it expires and never runs.</p>
-            @if (_error is not null)
-            {
-                <div class="banner danger">@_error</div>
-            }
-            <div class="modal-actions">
-                <button type="button" @onclick="Cancel">Cancel</button>
-                <button type="button" class="primary" disabled="@(_busy || !AllTicked)" title="@(AllTicked ? null : "Tick every file first")" @onclick="ConfirmAsync">
-                    @(single is { Safety.IsLinkedWorktree: true } ? "Remove worktree" : single is not null ? $"Move to trash on {single.Machine.Machine.Hostname}" : $"Move {_asking.Count} to trash")
-                </button>
-            </div>
+        </p>
+        <p>It is recorded as queued by <strong>@_login</strong>. If the agent has not picked it up within @Options.CurrentValue.Actions.ExpiryMinutes minutes it expires and never runs.</p>
+        @if (_error is not null)
+        {
+            <div class="banner danger">@_error</div>
+        }
+        <div class="modal-actions">
+            <button type="button" @onclick="Cancel">Cancel</button>
+            <button type="button" class="primary" disabled="@(_busy || !AllTicked)" title="@(AllTicked ? null : "Tick every file first")" @onclick="ConfirmAsync">
+                @(single is { Safety.IsLinkedWorktree: true } ? "Remove worktree" : single is not null ? $"Move to trash on {single.Machine.Machine.Hostname}" : $"Move {_asking.Count} to trash")
+            </button>
         </div>
-    </div>
+    </Modal>
 }
 
 @code {
@@ -429,6 +431,21 @@ else
         }
     }
 
+    /// <summary>The reason a row's Remove cannot be used, written beside it after a click or tap (no tooltip on a phone).</summary>
+    private (SafetyRow Row, string Text)? _whyNot;
+
+    private async Task RemoveClickedAsync(SafetyRow row, ActionAvailability can)
+    {
+        if (!can.Available)
+        {
+            _whyNot = _whyNot?.Row == row ? null : (row, can.WhyNot ?? "This machine cannot remove projects from here.");
+            return;
+        }
+
+        _whyNot = null;
+        await AskAsync([row]);
+    }
+
     private async Task AskAsync(IReadOnlyList<SafetyRow> rows)
     {
         if (rows.Count == 0 || rows.Any(r => !Actions.For(r.Machine, AgentActionKind.RemoveProject).Available))
@@ -501,6 +518,7 @@ else
             @if (machineFirst)
             {
                 <a class="title-link" href="machines#machine-@row.Machine.MachineId">@row.Machine.Machine.Hostname</a>
+                <OfflineNote Machine="row.Machine" />
             }
             else
             {
@@ -508,6 +526,7 @@ else
                 @if (showMachine)
                 {
                     <span class="owner muted small">@row.Machine.Machine.Hostname</span>
+                    <OfflineNote Machine="row.Machine" />
                 }
             }
             @if (row.Safety.IsLinkedWorktree)

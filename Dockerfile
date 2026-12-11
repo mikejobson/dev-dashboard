@@ -5,7 +5,7 @@
 
 # The build stage always runs on the builder's own architecture and cross-compiles for the target,
 # so a multi-arch build (linux/amd64 + linux/arm64) never runs the .NET SDK under emulation.
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff AS build
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0@sha256:6a14ece77c00a311b43289dd63ba7ae5aec70242374648fb9c32e629a1434f7d AS build
 ARG TARGETARCH
 # Set by the release workflow from the git tag; empty means the version in Directory.Build.props.
 ARG VERSION=
@@ -25,7 +25,7 @@ COPY src/DevDash.Hub/ src/DevDash.Hub/
 # .razor files, which the project-files-only restore above can't. Without it every page is static.
 RUN dotnet publish src/DevDash.Hub/DevDash.Hub.csproj -c Release -a "$TARGETARCH" --self-contained false -o /app ${VERSION:+-p:Version=$VERSION}
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0@sha256:446dbac5f41166b69462c29c109999b5bfc893993c4fe112cfe4a25e953272c5 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0@sha256:ec42ae2b180bd5ac1bb71d9aa746edacde13428a75ebc4d859917742a63edc30 AS runtime
 WORKDIR /app
 
 # SQLite database and other hub state live here; mount a volume over it.
